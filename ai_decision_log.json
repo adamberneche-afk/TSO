@@ -1878,5 +1878,13 @@
     "outcome": "no_findings",
     "issueUrl": null,
     "summary": null
+  },
+  {
+    "timestamp": "2026-12-28T18:28:38.484Z",
+    "mode": "debug",
+    "commitSha": "776a2c007cb4b8d1a754f4dfec5c93de9cdba3b8",
+    "outcome": "invalid_ai_response",
+    "issueUrl": null,
+    "summary": "AI did not return valid JSON"
   }
 ]
