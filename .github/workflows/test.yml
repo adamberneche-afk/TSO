@@ -3,6 +3,9 @@ name: Test and Build
 on:
   push:
     branches: [ main, develop ]
+    # The hub commits its decision log here several times a day; that is not a
+    # change to test (portfolio standard 4).
+    paths-ignore: ['ai_decision_log.json']
   pull_request:
     branches: [ main, develop ]
   # This workflow was disabled at the GitHub Actions level for an
@@ -32,12 +35,12 @@ jobs:
           - 5432:5432
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: '.nvmrc'
         cache: 'npm'
@@ -114,7 +117,7 @@ jobs:
       # requiring a secret this job has no way to provision. (Also
       # renamed the deprecated `file` input to `files` -- codecov-action
       # v7 warns "Unexpected input(s) 'file'".)
-      uses: codecov/codecov-action@v7
+      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
       with:
         files: ./packages/registry/coverage/lcov.info
         flags: unittests
@@ -141,12 +144,12 @@ jobs:
           - 5432:5432
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: '.nvmrc'
         cache: 'npm'
@@ -224,12 +227,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: '.nvmrc'
         cache: 'npm'
@@ -259,12 +262,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: '.nvmrc'
         cache: 'npm'

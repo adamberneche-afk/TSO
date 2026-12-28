@@ -95,3 +95,14 @@ same boundary KOS's own deploy-drift explicitly protects.
   already uses) so no test makes a real network call.
 - `packages/registry/src/__tests__/routes/version.test.ts` — the registry's
   own `/api/version` route.
+
+## Containment, not equality
+
+A service is current when its live commit *contains* the last commit that
+touched its paths. Render rebuilds the frontend on every commit to `main`, so
+its live commit is usually newer than that one; comparing for equality
+reported drift permanently. If git doesn't know the live commit, or the clone
+is shallow, the result is `unreachable`, not a guess.
+
+Known drift can be excused until a date in `.github/job-exceptions.json`. The
+tracking issue stays open; only the run stops being red.

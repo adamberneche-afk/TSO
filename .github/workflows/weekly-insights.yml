@@ -1,8 +1,10 @@
 name: Weekly Insights
 
 on:
-  schedule:
-    - cron: '0 9 * * 1'  # Every Monday at 9am UTC
+  # PAUSED 2026-12-28: the schedule was `0 9 * * 1`. This job needs the registry's
+  # database, which was deleted by Render, so every run was red.
+  # tests/database-jobs.test.js fails until the schedule is back once
+  # tools/db-health/probes.js lists a live database again.
   workflow_dispatch:  # Manual trigger
 
 jobs:

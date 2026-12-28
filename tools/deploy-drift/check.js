@@ -24,7 +24,9 @@
 // =============================================================================
 
 const { SERVICES, knownServiceNames } = require('./services.js');
+const { execFileSync } = require('child_process');
 const { expectedMarkerForService } = require('./expected-marker.js');
+const { findException } = require('../job-exceptions.js');
 
 const GITHUB_API = 'https://api.github.com';
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -73,10 +75,28 @@ async function fetchLiveSha(service, fetchImpl) {
   return { ok: true, sha: body.sha };
 }
 
+// Whether the live commit contains the expected one. Equality is the wrong
+// test: Render redeploys the frontend on every commit to main, so its live
+// commit is normally newer than the last one that touched tais_frontend.
+// Returns null when git doesn't know the live commit, so that isn't read as
+// either answer.
+function liveContains(expectedSha, liveSha, { execFn = execFileSync } = {}) {
+  try {
+    execFn('git', ['merge-base', '--is-ancestor', expectedSha, liveSha], { stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    if (e.status === 128) return null;
+    if (e.status !== 1) throw e;
+    // A shallow clone says "no" about any commit older than its cut-off.
+    const shallow = execFn('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' });
+    return String(shallow).trim() === 'true' ? null : false;
+  }
+}
+
 // Pure — no network. Given a live-poll result and a way to look up what
 // git expects, decides what happened. Split out from main() so this is
 // testable with a fake expectedMarkerFn instead of the real git-backed one.
-function evaluateService(serviceName, liveResult, expectedMarkerFn = expectedMarkerForService) {
+function evaluateService(serviceName, liveResult, expectedMarkerFn = expectedMarkerForService, containsFn = liveContains) {
   if (!liveResult.ok) {
     return { status: 'unreachable', serviceName, reason: liveResult.reason };
   }
@@ -86,9 +106,11 @@ function evaluateService(serviceName, liveResult, expectedMarkerFn = expectedMar
     return { status: 'invalid', serviceName, reason: `git has no commit history for service "${serviceName}"'s paths` };
   }
 
-  return expected.sha === liveResult.sha
-    ? { status: 'match', serviceName, expected, reportedSha: liveResult.sha }
-    : { status: 'drift', serviceName, expected, reportedSha: liveResult.sha };
+  const contains = expected.sha === liveResult.sha || containsFn(expected.sha, liveResult.sha);
+  if (contains === null) {
+    return { status: 'unreachable', serviceName, reason: `it reports commit \`${liveResult.sha}\`, which is not in this repository's history` };
+  }
+  return { status: contains ? 'match' : 'drift', serviceName, expected, reportedSha: liveResult.sha };
 }
 
 function buildIssueBody(result) {
@@ -215,8 +237,19 @@ async function main() {
     }
   }
 
-  const anyBad = results.some((r) => r.status !== 'match');
-  process.exitCode = anyBad ? 1 : 0;
+  const failures = unexcusedFailures(results);
+  for (const r of results.filter((x) => x.status !== 'match' && !failures.includes(x))) {
+    const e = findException('deploy-drift', r.serviceName);
+    console.log(`[${r.serviceName}] accepted until ${e.until} (${e.owner}): ${e.reason}`);
+  }
+  process.exitCode = failures.length ? 1 : 0;
+}
+
+// What should turn the run red. An exception covers known drift only: a service
+// that can't be reached at all is a different failure. The issue stays open
+// either way.
+function unexcusedFailures(results, find = findException) {
+  return results.filter((r) => r.status !== 'match' && !(r.status === 'drift' && find('deploy-drift', r.serviceName)));
 }
 
 if (require.main === module) {
@@ -228,7 +261,9 @@ if (require.main === module) {
 
 module.exports = {
   fetchLiveSha,
+  liveContains,
   evaluateService,
+  unexcusedFailures,
   buildIssueBody,
   publishServiceStatus,
   issueTitle,

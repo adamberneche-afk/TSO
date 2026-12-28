@@ -1,81 +1,61 @@
 # TSO Handoff
 
-> ## ▶ START HERE — current state as of 2026-09-20
+> ## ▶ START HERE — current state as of 2026-12-28
 >
 > **Read this section and stop.** Everything below it is a chronological
-> archive of 26 dated session updates (~1,600 lines). It is kept for
-> provenance, not for orientation, and **parts of it are superseded** — see
-> "Claims in the archive that are now wrong" at the end of this section.
-> Where the archive and this section disagree, **this section wins.**
+> archive (~1,600 lines), kept for provenance. Parts of it are superseded;
+> where it and this section disagree, **this section wins.**
 
 ### Where the product actually stands
 
-The 2026-03-24 → 2026-09-20 outage is **closed**. The registry serves real
-queries against real tables from a live database, verified end to end by a
-real `db-health` run (`total = 3`, Sprint A seed intact), not by inference.
+**The backend is down and has been since its database was deleted.** The free
+Render database `tais-rag` expired on 2026-10-20. On 2026-12-28 the Render API
+listed no Postgres instance at all. `db-backup` never succeeded, so there is
+no copy of the data.
 
-| Thing | Where | Notes |
+| Thing | Where | State on 2026-12-28 |
 | --- | --- | --- |
-| Registry API | `TSO` · `srv-d65254fpm1nc73859h20` · https://tso.onrender.com | free plan, `autoDeploy: true` from `main` |
-| Frontend | `tais-frontend` · `srv-damv673m8hqs739f581g` · https://tais-frontend.onrender.com | Render static site; **no custom headers configured** |
-| Database | `tais-rag` · `dpg-danrvdrtqb8s73cupd5g-a` | free, PG16, oregon. **Both** `RAG_DATABASE_URL` and `SKILLS_DATABASE_URL` point here |
-| Vercel | **gone** | project deleted by the owner 2026-09-20 |
+| Registry API | `TSO` · `srv-d65254fpm1nc73859h20` · https://tso.onrender.com | Running `57e1981` (2026-09-21), with no database behind it. The next deploy, `ef8f9e6` the same day, failed to build and nothing has deployed since |
+| Frontend | `tais-frontend` · `srv-damv673m8hqs739f581g` · https://tais-frontend.onrender.com | Current with `main`. Rebuilds on every commit to `main`, including the hub's log commits |
+| Database | none | |
 | Render workspace | `tea-d65249fpm1nc738km5gg` | |
 
-### The three things a human still has to do
+The build failure had two causes, both fixed here: `build.sh` installs outside
+the reach of the root `.npmrc` and hit a peer-dependency conflict, and
+`packages/types` asked for Node typings it doesn't install. The `render-build`
+job in `repo-checks.yml` now runs that same build on every pull request.
 
-1. **Upgrade `tais-rag` off the free plan.** Highest value by a distance.
-   It is the only durable fix for the expiry below, and the only way to get
-   point-in-time recovery. Render's API cannot change an existing database's
-   plan — dashboard only.
-2. **Set `BACKUP_DATABASE_URL` and `BACKUP_PASSPHRASE`**, then fire
-   `db-backup.yml` once and read the real run. `BACKUP_DATABASE_URL` must be
-   the **external** `*.oregon-postgres.render.com` host; the internal `dpg-*`
-   one does not resolve from a GitHub runner. Store the passphrase **outside
-   this repo** — without it every backup artifact is unreadable.
-3. **Apply the `tais-frontend` headers** (Render → Settings → Headers):
+### What a human still has to do
+
+1. **Decide whether TSO continues.** If yes, it needs a database on a paid
+   plan (a free one deletes itself again). If no, suspend the Render services.
+2. **With a new database:** set `RAG_DATABASE_URL` and `SKILLS_DATABASE_URL`
+   on the Render service *before* merging to `main` or redeploying, because
+   the build runs migrations against them. Then, in the repo, update
+   `tools/db-health/probes.js` (id, dates, remove `goneSince`);
+   `tests/database-jobs.test.js` then fails until the three paused schedules
+   are restored. Update or delete the owner's reminder Routine
+   (`trig_01CoUnvrUnoPt6CGp5G6gUr7`), which still has the old date.
+3. **Set `BACKUP_DATABASE_URL` and `BACKUP_PASSPHRASE`**, fire `db-backup.yml`
+   once and read the run. The URL must be the **external**
+   `*.oregon-postgres.render.com` host. Keep the passphrase outside this repo.
+4. **Apply the `tais-frontend` headers** (Render → Settings → Headers):
    `/assets/*` → `public, max-age=31536000, immutable`, `/index.html` →
-   `no-cache`. The `/assets/*` one is the valuable half — measured live,
-   Render currently serves `public, max-age=0, s-maxage=300`, so every
-   returning visitor revalidates every hashed asset on every page load.
+   `no-cache`.
+5. **Stop the needless frontend rebuilds** (Render → `tais-frontend` →
+   Settings → Build Filters): included path `tais_frontend/**`.
 
-### ⚠️ The standing risk, with real dates
+Items 1 and 4 have exceptions in `.github/job-exceptions.json` until
+**2027-01-31**; after that their jobs go red again.
 
-```
-tais-rag:  created 2026-09-20  →  EXPIRES 2026-10-20  →  DELETED ~2026-11-03
-                                  (14-day grace: upgrading here recovers it intact)
-```
+### Portfolio standards
 
-The expiry is a pure function of **creation time** — `createdAt` and
-`expiresAt` came back from the API identical to the microsecond, 30 days
-apart. No redeploy, query or activity moves it, so **no "keep it warm" job
-can help**; a 25-day rotation job would run faithfully and the database
-would still be deleted on schedule.
+TSO was brought up to Mothership's seven standards on 2026-12-28; `CLAUDE.md`
+says how each is held, `README.md` lists the checks and jobs. Known gaps:
 
-Free instances get **no backups of any kind**. During the grace window,
-upgrading to a paid plan restores everything. After it, the data is gone.
-
-Guards in place: `db-health` warns from 10 days out (hourly, GitHub
-Actions, no connectors needed) and a weekly Routine
-`trig_01CoUnvrUnoPt6CGp5G6gUr7` pings the owner by push + email from 14 days
-out. **If the database is ever recreated**, `tools/db-health/probes.js`'s
-`expiresAt` *and* instance id must be updated, and that Routine's date with
-them, or every warning either emits afterwards is fiction.
-
-### Tooling: what checks what
-
-183 root tests across 9 files (`npm test`), plus `packages/core` 29.
-`coverage-gaps` enforces that every scheduled script has CI-reachable tests.
-
-| Tool | Schedule | Asks |
-| --- | --- | --- |
-| `db-health` | hourly | Does the database actually work, and when does it die? **Validated live.** |
-| `db-backup` | daily 03:40 | Verified, encrypted `pg_dump`. **UNPROVEN — see below.** |
-| `header-drift` | daily 09:15 | Does the live site serve the headers `render.yaml` claims? **Validated live; expected red.** |
-| `deploy-drift` | hourly | Does the deployed commit match git? |
-| `watchdog` | weekly Tue | Are the scheduled workflows themselves alive and passing? |
-| `coverage-gaps` / `doc-currency` | on PR | Untested scheduled scripts; stale doc citations |
-| `doctor` | manual | Repo/secret configuration sanity |
+- `call-hub.yml` still uses an unpinned action. It is being retired, not
+  repaired; see "the hub now pulls" near the end of this file.
+- Lint has 96 warnings and no errors.
 
 ### Gotchas that will bite a fresh session
 
@@ -90,8 +70,8 @@ them, or every warning either emits afterwards is fiction.
   Treat it as unproven until a real run is read — exactly the state
   `db-health` was in before its first run turned up a 76-second cold start
   no test would have found.
-- **`header-drift` is expected to be RED** until item 3 is done. That red is
-  the tool working. **Do not "fix" it in code.**
+- **`header-drift` reports two known differences** until item 4 is done. They
+  are excused by date, not fixed. **Do not "fix" them in code.**
 - **The sandbox has no egress to `onrender.com` or `render.com`** (the proxy
   returns 403). Anything needing the live site must run in GitHub Actions.
 - **Free Render web services spin down** after ~15 min idle; a cold start
@@ -108,7 +88,7 @@ them, or every warning either emits afterwards is fiction.
 | Vercel is live / deletion is pending | project **deleted** 2026-09-20 |
 | the registry service is named `tais-registry` | it is named **`TSO`** (slug `tso`) |
 | `startCommand: npm start` | live runs `packages/registry/start.sh`, which runs migrations first |
-| any test count below 183 | 183 root + 29 `packages/core` |
+| the 2026-03-24 outage is closed and the database is live | it was, from 2026-09-20 until the database expired on 2026-10-20 |
 
 ### If you want the reasoning, not just the state
 
