@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { App } from 'electron';
 import { UserProfile } from '@think/types';
+import { isNotFound } from '../utils/fsErrors';
 
 export class FileSystemService {
   private profileDir: string;
@@ -18,8 +19,9 @@ export class FileSystemService {
     try {
       await fs.access(this.profilePath);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (isNotFound(error)) return false;
+      throw error;
     }
   }
 
@@ -27,8 +29,9 @@ export class FileSystemService {
     try {
       const data = await fs.readFile(this.profilePath, 'utf-8');
       return JSON.parse(data);
-    } catch {
-      return null;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
     }
   }
 
@@ -36,8 +39,9 @@ export class FileSystemService {
     try {
       const data = await fs.readFile(this.backupPath, 'utf-8');
       return JSON.parse(data);
-    } catch {
-      return null;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
     }
   }
 

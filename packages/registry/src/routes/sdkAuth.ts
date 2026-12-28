@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { verifySignature } from '../utils/signature';
-import { verifyNFTOwnership } from '../services/genesisConfigLimits';
+import { verifyNFTOwnership, NFTCheckError } from '../services/genesisConfigLimits';
 import crypto from 'crypto';
 
 const CHALLENGE_EXPIRY_MS = 5 * 60 * 1000;
@@ -9,6 +9,21 @@ const SDK_RATE_LIMIT = 10000;
 
 function generateAPIKey(): string {
   return 'tais_sdk_' + crypto.randomBytes(32).toString('hex');
+}
+
+// Only the hash is stored, as ApiKeyService does for its own keys.
+// A fast hash is right here: the key is 256 random bits, not a password, so
+// there is nothing to guess.
+function hashAPIKey(key: string): string {
+  return crypto.createHash('sha256').update(key).digest('hex');
+}
+
+// Rebuilt from the stored row when the signature comes back, so it depends
+// only on what that row holds: challengeId is the nonce, and expiresAt gives
+// the timestamp.
+function buildChallenge(row: { walletAddress: string; challengeId: string; expiresAt: Date }): string {
+  const timestamp = row.expiresAt.getTime() - CHALLENGE_EXPIRY_MS;
+  return `TAIS SDK Authentication\n\nWallet: ${row.walletAddress}\nTimestamp: ${timestamp}\nNonce: ${row.challengeId}\n\nSign this message to generate an SDK API key.\n\nThis key will provide access to the TAIS RAG API for third-party integrations.\n\nWARNING: Only sign this message if you initiated this request.`;
 }
 
 export function createSDKAuthRoutes(prisma: any, logger: any): Router {
@@ -22,25 +37,19 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
         return res.status(400).json({ error: 'Wallet address required' });
       }
 
-      const timestamp = Date.now();
-      const nonce = crypto.randomBytes(16).toString('hex');
-      const challenge = `TAIS SDK Authentication\n\nWallet: ${wallet}\nTimestamp: ${timestamp}\nNonce: ${nonce}\n\nSign this message to generate an SDK API key.\n\nThis key will provide access to the TAIS RAG API for third-party integrations.\n\nWARNING: Only sign this message if you initiated this request.`;
-      
-      // Store in database instead of memory
-      const challengeId = crypto.randomBytes(16).toString('hex');
-      await prisma.sDKAPIKeyChallenge.create({
+      const pending = await prisma.sDKAPIKeyChallenge.create({
         data: {
-          challengeId,
+          challengeId: crypto.randomBytes(16).toString('hex'),
           walletAddress: wallet.toLowerCase(),
           name: '',
           permissions: [],
-          expiresAt: new Date(timestamp + CHALLENGE_EXPIRY_MS),
+          expiresAt: new Date(Date.now() + CHALLENGE_EXPIRY_MS),
         },
       });
 
       res.json({
-        challenge,
-        expiresAt: new Date(timestamp + CHALLENGE_EXPIRY_MS).toISOString(),
+        challenge: buildChallenge(pending),
+        expiresAt: pending.expiresAt.toISOString(),
         instructions: 'Sign this challenge with your wallet to authenticate for SDK access'
       });
     } catch (error) {
@@ -86,12 +95,7 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
         });
       }
 
-      // Build the challenge message to verify (same as in GET /challenge)
-      const timestampMatch = pending.createdAt.getTime();
-      const nonce = crypto.randomBytes(16).toString('hex'); // We don't store nonce, so we reconstruct
-      const challenge = `TAIS SDK Authentication\n\nWallet: ${wallet}\nTimestamp: ${timestampMatch}\nNonce: ${nonce}\n\nSign this message to generate an SDK API key.\n\nThis key will provide access to the TAIS RAG API for third-party integrations.\n\nWARNING: Only sign this message if you initiated this request.`;
-      
-      const verification = verifySignature(wallet, challenge, signature);
+      const verification = verifySignature(buildChallenge(pending), signature, normalizedWallet);
       if (!verification.valid) {
         return res.status(401).json({ 
           error: 'Invalid signature',
@@ -121,44 +125,14 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
 
       logger.info(`[SDK Auth] ${wallet} is a Genesis NFT holder (${nftOwnership.tokenCount} tokens) - GOLD tier confirmed`);
 
-      // Check for existing API key in database
-      const existingKey = await prisma.apiKey.findFirst({
-        where: { 
-          walletAddress: normalizedWallet,
-          expiresAt: { gt: new Date() },
-          revokedAt: null
-        },
-      });
-
-      if (existingKey) {
-        logger.info(`[SDK Auth] Returning existing API key for ${wallet}`);
-        return res.json({
-          success: true,
-          apiKey: existingKey.keyHash, // Note: we store hash, return the key
-          walletAddress: wallet,
-          tier: 'gold',
-          nftCount: nftOwnership.tokenCount,
-          expiresAt: existingKey.expiresAt.toISOString(),
-          createdAt: existingKey.createdAt.toISOString(),
-          requestCount: existingKey.requestCount,
-          rateLimit: existingKey.rateLimit,
-          rateLimitPeriod: 'day',
-          features: {
-            storage: '100GB',
-            embeddings: '2M/month',
-            queries: '100K/day',
-            apps: 'Unlimited'
-          }
-        });
-      }
-
+      // Always a new key: only hashes are stored, so an earlier one can't be
+      // shown again. Earlier keys keep working until they expire.
       const newKey = generateAPIKey();
       const now = new Date();
       
-      // Store API key in database instead of memory
       await prisma.apiKey.create({
         data: {
-          keyHash: newKey, // In production, should hash this
+          keyHash: hashAPIKey(newKey),
           walletAddress: normalizedWallet,
           name: 'SDK API Key',
           permissions: ['rag:read', 'rag:write'],
@@ -190,6 +164,9 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
       });
     } catch (error) {
       logger.error('Error authenticating SDK:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to authenticate' });
     }
   });
@@ -206,7 +183,7 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
       
       // Get API key from database
       const keyRecord = await prisma.apiKey.findUnique({
-        where: { keyHash: apiKey },
+        where: { keyHash: hashAPIKey(apiKey) },
       });
 
       if (!keyRecord) {
@@ -258,7 +235,7 @@ export function createSDKAuthRoutes(prisma: any, logger: any): Router {
       
       // Get and revoke API key in database
       const keyRecord = await prisma.apiKey.findUnique({
-        where: { keyHash: apiKey },
+        where: { keyHash: hashAPIKey(apiKey) },
       });
 
       if (!keyRecord) {
@@ -289,7 +266,7 @@ export async function validateSDKAPIKey(prisma: any, apiKey: string): Promise<{
   rateLimit: number;
 } | null> {
   const keyRecord = await prisma.apiKey.findUnique({
-    where: { keyHash: apiKey },
+    where: { keyHash: hashAPIKey(apiKey) },
   });
   
   if (!keyRecord) return null;

@@ -84,8 +84,9 @@ export class NftService {
 
       return hasNft;
     } catch (error) {
+      // Rethrown: an unreadable chain is not "holds no NFT".
       console.error('[NftService] Verification failed:', error);
-      return false;
+      throw error;
     }
   }
 

@@ -13,6 +13,7 @@ const {
   fetchLiveSha,
   evaluateService,
   buildIssueBody,
+  liveContains,
   publishServiceStatus,
   issueTitle,
   issueLabel
@@ -98,10 +99,28 @@ test('evaluateService reports a match when the live sha equals what git expects'
 });
 
 test('evaluateService reports drift when the live sha differs from what git expects', () => {
-  const result = evaluateService('tais-registry', { ok: true, sha: SHA_B }, () => ({ sha: SHA_A, subject: 'x', committedAt: 'y' }));
+  const result = evaluateService('tais-registry', { ok: true, sha: SHA_B }, () => ({ sha: SHA_A, subject: 'x', committedAt: 'y' }), () => false);
   assert.equal(result.status, 'drift');
   assert.equal(result.reportedSha, SHA_B);
   assert.equal(result.expected.sha, SHA_A);
+});
+
+test('evaluateService: a live commit that contains the expected one is current; one git does not know is not', () => {
+  const evaluate = (contains) => evaluateService('tais-registry', { ok: true, sha: SHA_B }, () => ({ sha: SHA_A }), () => contains);
+  assert.equal(evaluate(true).status, 'match');
+  assert.equal(evaluate(null).status, 'unreachable');
+});
+
+test('liveContains asks git about ancestry, and passes on an error that is neither answer', () => {
+  const exits = (status, shallow = 'false\n') => (cmd, args) => {
+    if (args[0] === 'rev-parse') return shallow;
+    throw Object.assign(new Error('git'), { status });
+  };
+  assert.equal(liveContains(SHA_A, SHA_B, { execFn: () => '' }), true);
+  assert.equal(liveContains(SHA_A, SHA_B, { execFn: exits(1) }), false);
+  assert.equal(liveContains(SHA_A, SHA_B, { execFn: exits(128) }), null);
+  assert.equal(liveContains(SHA_A, SHA_B, { execFn: exits(1, 'true\n') }), null, 'a shallow clone cannot tell');
+  assert.throws(() => liveContains(SHA_A, SHA_B, { execFn: exits(undefined) }));
 });
 
 test('evaluateService reports unreachable when the live poll itself failed, without ever consulting git', () => {
@@ -210,4 +229,23 @@ test('publishServiceStatus never touches an unrelated service\'s pinned issue', 
   const drift = { status: 'drift', serviceName: 'tais-registry', expected: { sha: SHA_A, subject: 'x', committedAt: 'y' }, reportedSha: SHA_B };
   const result = await publishServiceStatus('o', 'r', 'tok', drift, { fetchImpl });
   assert.equal(result.action, 'created');
+});
+
+// Portfolio standard 4: running twice on the same state files nothing new.
+test('publishServiceStatus run twice on the same drift keeps one issue and adds no comment', async () => {
+  const issues = [];
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    const method = options.method || 'GET';
+    calls.push(method);
+    if (method === 'GET') return { ok: true, json: async () => issues };
+    assert.ok(!url.endsWith('/comments'), 'no comment');
+    if (method === 'POST') issues.push({ number: 1, state: 'open', html_url: 'u', ...JSON.parse(options.body) });
+    return { ok: true, json: async () => issues[0] };
+  };
+  const drift = { status: 'drift', serviceName: 'tais-registry', expected: { sha: SHA_A, subject: 'x', committedAt: 'y' }, reportedSha: SHA_B };
+  assert.equal((await publishServiceStatus('o', 'r', 't', drift, { fetchImpl })).action, 'created');
+  assert.equal((await publishServiceStatus('o', 'r', 't', drift, { fetchImpl })).action, 'updated');
+  assert.equal(issues.length, 1);
+  assert.equal(calls.filter((m) => m === 'POST').length, 1);
 });

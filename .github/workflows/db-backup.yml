@@ -20,11 +20,10 @@ name: DB backup
 # never uploaded and never leaves the runner.
 
 on:
-  schedule:
-    # 03:40 UTC daily. Off the hour deliberately -- GitHub drops scheduled
-    # runs under load at popular times, and a backup that silently does not
-    # run is the failure mode this whole file exists to prevent.
-    - cron: '40 3 * * *'
+  # PAUSED 2026-12-28: the schedule was `40 3 * * *`. This job needs the registry's
+  # database, which was deleted by Render, so every run was red.
+  # tests/database-jobs.test.js fails until the schedule is back once
+  # tools/db-health/probes.js lists a live database again.
   workflow_dispatch:
 
 # Only reads the repo; the artifact upload needs no extra scope.
@@ -40,7 +39,7 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Fails rather than skips when unconfigured, on purpose. A backup job
       # that goes green without producing a backup is exactly the
@@ -159,7 +158,7 @@ jobs:
           ls -l backup/
 
       - name: Upload the encrypted backup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: registry-backup-${{ github.run_id }}
           path: backup/registry.dump.gpg

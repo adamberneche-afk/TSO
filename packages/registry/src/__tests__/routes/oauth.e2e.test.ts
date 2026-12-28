@@ -11,7 +11,7 @@ jest.mock('../../services/genesisConfigLimits', () => {
 });
 import * as genesisConfigLimits from '../../services/genesisConfigLimits';
 import app from '../../index';
-import { createTestWallet, signRegisterAppChallenge } from '../testSigning';
+import { createTestWallet, loginWithWallet, signRegisterAppChallenge } from '../testSigning';
 
 const testWallet = createTestWallet();
 const TEST_WALLET = testWallet.address;
@@ -200,6 +200,7 @@ describe('OAuth E2E', () => {
 
       const response = await request(app)
         .get('/api/v1/oauth/apps')
+        .set('Authorization', `Bearer ${await loginWithWallet(app, testWallet)}`)
         .query({ wallet: TEST_WALLET })
         .expect(200);
 
@@ -209,6 +210,7 @@ describe('OAuth E2E', () => {
     it('should require wallet parameter', async () => {
       const response = await request(app)
         .get('/api/v1/oauth/apps')
+        .set('Authorization', `Bearer ${await loginWithWallet(app, testWallet)}`)
         .expect(400);
 
       expect(response.body.error).toContain('wallet');

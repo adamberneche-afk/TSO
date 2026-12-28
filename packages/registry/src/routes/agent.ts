@@ -1,7 +1,8 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { verifySignature } from '../utils/signature';
-import { verifyNFTOwnership } from '../services/genesisConfigLimits';
+import { AUTH_CODE_PREFIX } from './oauth';
+import { verifyNFTOwnership, NFTCheckError } from '../services/genesisConfigLimits';
 import { normalizeWalletAddress, walletAddressesEqual } from '../utils/wallet';
 import { decryptCommunityData, isCommunityEncrypted } from '../services/communityCrypto';
 
@@ -35,6 +36,11 @@ async function authenticateRequest(prisma: any, req: Request): Promise<{ walletA
   }
 
   const accessToken = authHeader.substring(7);
+
+  // Stored in the same column, but good only for POST /oauth/token.
+  if (accessToken.startsWith(AUTH_CODE_PREFIX)) {
+    return null;
+  }
 
   const permission = await prisma.agentAppPermission.findFirst({
     where: {
@@ -147,6 +153,9 @@ export function createAgentRoutes(prisma: any, logger: any): Router {
       res.json(context);
     } catch (error) {
       logger.error('Agent context error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to retrieve agent context' });
     }
   });
@@ -388,9 +397,6 @@ export function createAgentRoutes(prisma: any, logger: any): Router {
         });
       }
 
-      const nftResult = await verifyNFTOwnership(walletAddress);
-      const tier = nftResult.isHolder ? (nftResult.tokenCount >= 3 ? 'gold' : 'silver') : 'free';
-      
       const configs = await prisma.agentConfiguration.findMany({
         where: {
           walletAddress,

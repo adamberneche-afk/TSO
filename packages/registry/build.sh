@@ -34,8 +34,10 @@ trap restore_root_package_json EXIT
 cd "$REGISTRY_DIR"
 
 # Install dependencies
+# --legacy-peer-deps: the root .npmrc sets it for every other install, but this
+# folder is outside that file's reach once workspaces are off.
 echo "Installing dependencies..."
-npm install
+npm install --legacy-peer-deps
 
 # @think/types (packages/types) is pulled in as a plain `file:../types`
 # dependency, not a workspace link, since workspace detection is disabled
@@ -58,7 +60,7 @@ npm install
 # already-installed tsc binary directly (matches its devDependencies'
 # ^5.3.0 range) avoids that entirely.
 echo "Building @think/types dependency..."
-(cd "$ROOT_DIR/packages/types" && npm install && "$REGISTRY_DIR/node_modules/.bin/tsc")
+(cd "$ROOT_DIR/packages/types" && npm install --legacy-peer-deps && "$REGISTRY_DIR/node_modules/.bin/tsc")
 
 # Build TypeScript
 echo "Building TypeScript..."

@@ -1,0 +1,85 @@
+name: Repo checks
+
+on:
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint this repo's workflow files
+        # Pinned: the script and the binary it fetches are both v1.7.7, and
+        # -f fails the step on a failed download. Keep watchdog.yml in step
+        # (tests/workflow-pins.test.js checks both).
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint
+
+  render-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Run the registry build the way Render does
+        # No database here, so build.sh skips migrations; test.yml runs those.
+        # This install differs from every other job's (no root package.json, no
+        # root .npmrc), and broke for three months while CI was green.
+        working-directory: packages/registry
+        run: chmod +x build.sh && ./build.sh # render.yaml's buildCommand
+
+  docs-check:
+    runs-on: ubuntu-latest
+    # Compares a PR with its base, so there is nothing to do on a dispatch.
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # needed to diff against the PR's base
+
+      - name: Require docs alongside new capability files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if grep -qi '\[skip-docs-check\]' <<< "$PR_TITLE $PR_BODY"; then
+            echo "Skip marker found - not requiring docs for this PR."
+            exit 0
+          fi
+
+          # Three dots: what the PR changed since it left its base.
+          added=$(git diff --diff-filter=A --name-only "$BASE_SHA...$HEAD_SHA")
+          changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          failed=0
+
+          # $1: pattern of new files, $2: the doc that must change with them
+          require() {
+            local new
+            new=$(grep -E "$1" <<< "$added" || true)
+            if [ -n "$new" ] && ! grep -qxF "$2" <<< "$changed"; then
+              echo "::error::New file(s) added without a change to $2:"
+              echo "$new"
+              failed=1
+            fi
+          }
+          require '^(\.github/workflows|tools|crates)/|^packages/[^/]+/package\.json$' README.md
+          require '^packages/registry/src/routes/' packages/registry/API.md
+
+          if [ "$failed" -ne 0 ]; then
+            echo "Say what the new file is for in that doc, or put [skip-docs-check] in the PR title or body with the reason."
+            exit 1
+          fi
+          echo "Docs are in step with the new files."

@@ -663,6 +663,7 @@ function CTOAgentSection({ address }: { address: string }) {
       return await fetchKeyFiles(repo.full_name, token, data.tree.slice(0, 50));
     } catch (error) {
       console.error('Failed to fetch repo contents:', error);
+      toast.error('Could not read the repository.');
       return '';
     }
   };
@@ -673,6 +674,7 @@ function CTOAgentSection({ address }: { address: string }) {
     ).slice(0, 10);
     
     const contents: string[] = [];
+    const skipped: string[] = [];
     for (const file of keyFiles) {
       try {
         const response = await fetch(`https://api.github.com/repos/${fullName}/contents/${file.path}`, {
@@ -681,8 +683,15 @@ function CTOAgentSection({ address }: { address: string }) {
         if (response.ok) {
           const content = await response.text();
           contents.push(`\n\n=== ${file.path} ===\n${content.substring(0, 3000)}`);
+        } else {
+          skipped.push(file.path);
         }
-      } catch (e) {}
+      } catch {
+        skipped.push(file.path);
+      }
+    }
+    if (skipped.length) {
+      toast.error(`Could not read ${skipped.length} file(s): ${skipped.join(', ')}`);
     }
     return contents.join('\n');
   };

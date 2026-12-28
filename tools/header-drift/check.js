@@ -42,6 +42,7 @@
 const fs = require('fs');
 const path = require('path');
 const { SERVICES } = require('../deploy-drift/services.js');
+const { findException } = require('../job-exceptions.js');
 
 const RENDER_YAML = path.join(__dirname, '..', '..', 'render.yaml');
 const REQUEST_TIMEOUT_MS = 20000;
@@ -326,7 +327,7 @@ async function checkService(serviceName, declarations, origin, { fetchImpl = fet
 // Summary
 // ---------------------------------------------------------------------------
 
-function summarize(results, { declaredCount }) {
+function summarize(results, { declaredCount, find = findException }) {
   const findings = [];
 
   // A run that checked nothing is a failure, not a pass. If render.yaml
@@ -345,6 +346,12 @@ function summarize(results, { declaredCount }) {
   }
 
   for (const r of results) {
+    // An exception covers a wrong or absent header only, not a site that can't
+    // be reached or a rule that can't be verified.
+    if (r.status === 'missing' || r.status === 'mismatch') {
+      r.exception = find('header-drift', `${r.service} ${r.declaredPath} ${r.header}`);
+      if (r.exception) continue;
+    }
     if (r.status !== 'ok') findings.push({ status: r.status, detail: r.detail, url: r.url });
   }
 
@@ -358,13 +365,19 @@ function report(summary) {
     const mark = r.status === 'ok' ? '✓' : '✗';
     lines.push(`${mark} ${r.service} ${r.declaredPath} [${r.header}]: ${r.status}`);
     lines.push(`   ${r.detail}`);
+    if (r.exception) lines.push(`   accepted until ${r.exception.until} (${r.exception.owner}): ${r.exception.reason}`);
   }
 
   if (summary.results.length === 0) lines.push('(no header rules checked)');
 
   lines.push('');
   if (summary.healthy) {
-    lines.push('Live headers match every rule render.yaml declares.');
+    const accepted = summary.results.filter((r) => r.exception).length;
+    lines.push(
+      accepted
+        ? `No new drift. ${accepted} known difference(s) accepted for now, see above.`
+        : 'Live headers match every rule render.yaml declares.'
+    );
   } else {
     lines.push(`${summary.findings.length} finding(s):`);
     for (const f of summary.findings) lines.push(`  - ${f.detail}`);

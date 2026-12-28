@@ -1,5 +1,4 @@
-import { Router, Request, Response } from 'express';
-import { authenticateToken } from '../middleware/auth';
+import { Router, Request, RequestHandler, Response } from 'express';
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -9,7 +8,7 @@ interface AuthenticatedRequest extends Request {
   appId?: string;
 }
 
-export function createKBRoutes(prisma: any, logger: any): Router {
+export function createKBRoutes(prisma: any, logger: any, requireLogin: RequestHandler): Router {
   const router = Router();
 
   // Simple test endpoint
@@ -17,7 +16,7 @@ export function createKBRoutes(prisma: any, logger: any): Router {
     res.json({ status: 'ok' });
   });
 
-  router.post('/register', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/register', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const walletAddress = req.user?.walletAddress;
       const { kbId, appId, contextType = 'public', excludeFromRCRT = false } = req.body;
@@ -38,7 +37,7 @@ export function createKBRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.get('/registry', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.get('/registry', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const walletAddress = req.user?.walletAddress;
 
@@ -54,7 +53,7 @@ export function createKBRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.patch('/:kbId/context-type', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.patch('/:kbId/context-type', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const walletAddress = req.user?.walletAddress;
       const { kbId } = req.params;
@@ -76,7 +75,7 @@ export function createKBRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.post('/:kbId/exclude-rcrt', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/:kbId/exclude-rcrt', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const walletAddress = req.user?.walletAddress;
       const { kbId } = req.params;
@@ -93,7 +92,7 @@ export function createKBRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.get('/:kbId/access', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.get('/:kbId/access', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const walletAddress = req.user?.walletAddress;
       const { kbId } = req.params;

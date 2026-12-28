@@ -2,7 +2,7 @@
 // Phase 5: Revenue & Billing
 
 import { Router, Request, Response } from 'express';
-import { verifyNFTOwnership } from '../services/genesisConfigLimits';
+import { verifyNFTOwnership, NFTCheckError } from '../services/genesisConfigLimits';
 import { normalizeWalletAddress, walletAddressesEqual } from '../utils/wallet';
 
 const COST_PER_1K_INTERACTIONS = 0.10;
@@ -138,6 +138,9 @@ export function createBillingRoutes(prisma: any, logger: any): Router {
       });
     } catch (error) {
       logger.error('Billing usage error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to fetch usage' });
     }
   });
@@ -225,6 +228,9 @@ export function createBillingRoutes(prisma: any, logger: any): Router {
       });
     } catch (error) {
       logger.error('Billing invoices error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to fetch invoices' });
     }
   });
@@ -308,6 +314,9 @@ export function createBillingRoutes(prisma: any, logger: any): Router {
       });
     } catch (error) {
       logger.error('Billing summary error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to fetch billing summary' });
     }
   });

@@ -1,4 +1,5 @@
 node_modules
+/actionlint
 dist
 .env
 *.log

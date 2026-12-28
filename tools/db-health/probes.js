@@ -89,6 +89,10 @@ const MANAGED_DATABASES = {
     // expiry as immediate deletion -- the pessimistic reading.
     graceDays: 14,
     warnWithinDays: 10,
+    // The Render API listed no Postgres instance at all on this date, past the
+    // end of the grace period above. Remove this line, and correct the id and
+    // dates, when a replacement exists.
+    goneSince: '2026-12-28',
   },
 };
 
@@ -100,4 +104,9 @@ function managedDatabaseNames() {
   return Object.keys(MANAGED_DATABASES);
 }
 
-module.exports = { PROBES, MANAGED_DATABASES, REGISTRY_ORIGIN, probeNames, managedDatabaseNames };
+// Whether there is a database for the scheduled jobs to work on.
+function hasLiveDatabase(databases = MANAGED_DATABASES) {
+  return Object.values(databases).some((db) => !db.goneSince);
+}
+
+module.exports = { hasLiveDatabase, PROBES, MANAGED_DATABASES, REGISTRY_ORIGIN, probeNames, managedDatabaseNames };

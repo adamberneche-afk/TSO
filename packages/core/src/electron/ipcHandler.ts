@@ -187,7 +187,7 @@ export const registerProfileIpcHandlers = () => {
       return skills;
     } catch (error) {
       console.error('Error listing skills:', error);
-      return [];
+      throw error; // rejects in the renderer: "couldn't list" is not "none installed"
     }
   });
 
@@ -292,7 +292,7 @@ export const registerProfileIpcHandlers = () => {
       return isMalicious;
     } catch (error) {
       console.error('Error checking malicious status:', error);
-      return false;
+      throw error; // rejects in the renderer: "couldn't check" is not "safe"
     }
   });
 

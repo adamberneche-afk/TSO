@@ -11,6 +11,7 @@ const logger = winston.createLogger({
 
 import {
   canCreateConfiguration,
+  NFTCheckError,
   getWalletConfigurations,
   saveConfiguration,
   updateConfiguration,
@@ -71,6 +72,9 @@ router.get('/status', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error checking configuration status', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Failed to check configuration status' });
   }
 });
@@ -94,6 +98,9 @@ router.get('/', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error getting wallet configurations', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Failed to get configurations' });
   }
 });
@@ -173,6 +180,9 @@ router.post('/', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error saving configuration', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to save configuration' });
   }
 });
@@ -205,6 +215,9 @@ router.get('/:id', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error getting configuration', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to get configuration' });
   }
 });
@@ -290,6 +303,9 @@ router.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error updating configuration', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to update configuration' });
   }
 });
@@ -310,6 +326,10 @@ router.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
       return res.status(400).json({ error: 'Configuration ID is required' });
     }
     
+    // Fails here, with nothing deleted, if the NFT check is down. The result
+    // is cached, so the status read after the delete doesn't ask again.
+    await canCreateConfiguration(walletAddress);
+
     // Delete configuration
     await deleteConfiguration(id, walletAddress);
     
@@ -328,6 +348,9 @@ router.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
     });
   } catch (error) {
     logger.error('Error deleting configuration', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to delete configuration' });
   }
 });
@@ -367,6 +390,9 @@ router.get('/:id/versions', async (req: AuthenticatedRequest, res: Response) => 
     
   } catch (error) {
     logger.error('Error getting versions', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to get versions'
     });
@@ -406,6 +432,9 @@ router.get('/:id/versions/:ver', async (req: AuthenticatedRequest, res: Response
     
   } catch (error) {
     logger.error('Error getting version details', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to get version details'
     });
@@ -447,6 +476,9 @@ router.post('/:id/rollback/:ver', async (req: AuthenticatedRequest, res: Respons
     
   } catch (error) {
     logger.error('Error rolling back configuration', error);
+    if (error instanceof NFTCheckError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to rollback configuration'
     });

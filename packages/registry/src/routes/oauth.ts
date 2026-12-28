@@ -1,16 +1,23 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, RequestHandler, Response } from 'express';
 import crypto from 'crypto';
 import { verifySignature } from '../utils/signature';
-import { verifyNFTOwnership } from '../services/genesisConfigLimits';
-import { authenticateToken } from '../middleware/auth';
+import { verifyNFTOwnership, NFTCheckError } from '../services/genesisConfigLimits';
 
 interface AuthenticatedRequest extends Request {
-  walletAddress?: string;
+  user?: { walletAddress: string };
+  // Set when the caller is a third-party app holding the user's access
+  // token, rather than the user signed in to TAIS themselves.
   appId?: string;
 }
 
 const TOKEN_EXPIRY_DAYS = 30;
 const CHALLENGE_EXPIRY_MS = 5 * 60 * 1000;
+const AUTH_CODE_EXPIRY_MS = 10 * 60 * 1000;
+
+// An authorization code travels in a redirect URL, so it must not work as an
+// access token: only /token, which also needs the app's secret, accepts one.
+// routes/agent.ts rejects this prefix.
+export const AUTH_CODE_PREFIX = 'tais_ac_';
 
 // Tokens are never read back in plaintext -- every access/refresh token is
 // only ever compared for an exact match (issue it, then look it up again
@@ -30,6 +37,10 @@ function hashToken(token: string): string {
 
 function generateAccessToken(): string {
   return 'tais_at_' + crypto.randomBytes(32).toString('hex');
+}
+
+function generateAuthorizationCode(): string {
+  return AUTH_CODE_PREFIX + crypto.randomBytes(32).toString('hex');
 }
 
 function generateRefreshToken(): string {
@@ -63,8 +74,33 @@ function validateScopes(scopes: string[]): { valid: boolean; invalid: string[] }
   return { valid: invalid.length === 0, invalid };
 }
 
-export function createOAuthRoutes(prisma: any, logger: any): Router {
+export function createOAuthRoutes(prisma: any, logger: any, requireLogin: RequestHandler): Router {
   const router = Router();
+
+  // The signed-in user, or an app holding that user's access token.
+  const requireLoginOrAppToken: RequestHandler = async (req: AuthenticatedRequest, res, next) => {
+    const token = req.headers.authorization?.replace(/^Bearer /, '') || '';
+    if (!/^(tais_at_|sandbox_tk_)/.test(token)) return requireLogin(req, res, next);
+    try {
+      const permission = await prisma.agentAppPermission.findFirst({
+        where: { accessToken: hashToken(token), revokedAt: null },
+      });
+      if (!permission || new Date() > permission.expiresAt) {
+        return res.status(401).json({ error: 'Invalid or expired access token' });
+      }
+      req.user = { walletAddress: permission.walletAddress };
+      req.appId = permission.appId;
+    } catch (error) {
+      logger.error('OAuth access token check error:', error);
+      return res.status(503).json({ error: 'Your access token could not be checked. Please try again.' });
+    }
+    next();
+  };
+
+  // A `wallet` sent by the client only ever has to agree with the caller's own.
+  const isCallersWallet = (req: AuthenticatedRequest, wallet: string) =>
+    wallet.toLowerCase() === req.user!.walletAddress.toLowerCase();
+  const WRONG_WALLET = { error: "Access denied to this wallet's data" };
 
   router.get('/authorize', async (req: Request, res: Response) => {
     try {
@@ -176,9 +212,10 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
         return res.status(401).json({ error: 'Invalid signature' });
       }
 
-      const accessToken = generateAccessToken();
+      // Held in the accessToken column until /token exchanges it.
+      const code = generateAuthorizationCode();
       const refreshToken = generateRefreshToken();
-      const expiresAt = new Date(Date.now() + TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+      const expiresAt = new Date(Date.now() + AUTH_CODE_EXPIRY_MS);
 
       await prisma.agentAppPermission.upsert({
         where: {
@@ -189,7 +226,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
         },
         update: {
           scopes: pending.scopes,
-          accessToken: hashToken(accessToken),
+          accessToken: hashToken(code),
           refreshToken: hashToken(refreshToken),
           expiresAt,
           grantedAt: new Date(),
@@ -199,7 +236,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
           walletAddress: pending.walletAddress,
           appId: pending.appId,
           scopes: pending.scopes,
-          accessToken: hashToken(accessToken),
+          accessToken: hashToken(code),
           refreshToken: hashToken(refreshToken),
           expiresAt,
         },
@@ -209,7 +246,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
       await prisma.oAuthPendingAuthorization.delete({ where: { state: authorizationId } });
 
       const params = new URLSearchParams({
-        code: accessToken,
+        code,
         state: pending.state,
       });
 
@@ -244,6 +281,10 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
       }
 
       if (grant_type === 'authorization_code' && code) {
+        if (typeof code !== 'string' || !code.startsWith(AUTH_CODE_PREFIX)) {
+          return res.status(401).json({ error: 'Invalid or expired authorization code' });
+        }
+
         const permission = await prisma.agentAppPermission.findFirst({
           where: {
             appId: app_id,
@@ -357,7 +398,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.get('/permissions', async (req: Request, res: Response) => {
+  router.get('/permissions', requireLoginOrAppToken, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { wallet, app_id } = req.query;
 
@@ -365,10 +406,18 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
         return res.status(400).json({ error: 'wallet is required' });
       }
 
+      if (!isCallersWallet(req, wallet)) {
+        return res.status(403).json(WRONG_WALLET);
+      }
+
       const where: any = { walletAddress: wallet.toLowerCase(), revokedAt: null };
-      
+
       if (app_id) {
         where.appId = app_id as string;
+      }
+      // An app sees its own grant, never the user's other apps.
+      if (req.appId) {
+        where.appId = req.appId;
       }
 
       const permissions = await prisma.agentAppPermission.findMany({
@@ -469,16 +518,23 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
       });
     } catch (error) {
       logger.error('OAuth register-app error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to register app' });
     }
   });
 
-  router.get('/apps', async (req: Request, res: Response) => {
+  router.get('/apps', requireLoginOrAppToken, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { wallet } = req.query;
 
       if (!wallet || typeof wallet !== 'string') {
         return res.status(400).json({ error: 'wallet is required' });
+      }
+
+      if (!isCallersWallet(req, wallet)) {
+        return res.status(403).json(WRONG_WALLET);
       }
 
       const nftResult = await verifyNFTOwnership(wallet);
@@ -490,6 +546,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
       const apps = await prisma.agentApp.findMany({
         where: {
           isActive: true,
+          NOT: { appId: { startsWith: 'sandbox_' } },
         },
         select: {
           appId: true,
@@ -506,6 +563,9 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
       res.json({ apps });
     } catch (error) {
       logger.error('OAuth apps error:', error);
+      if (error instanceof NFTCheckError) {
+        return res.status(503).json({ error: error.message });
+      }
       res.status(500).json({ error: 'Failed to fetch apps' });
     }
   });
@@ -514,13 +574,21 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
   // Sandbox Environment (for testing)
   // ============================================
 
+  // A sandbox app belongs to the signed-in wallet that made it (recorded in
+  // developerEmail, which /sandbox/status already looked up), and its test
+  // tokens only ever open that same wallet's data.
+
   // Create sandbox app for testing
-  router.post('/sandbox/create', async (req: Request, res: Response) => {
+  router.post('/sandbox/create', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { wallet, name } = req.body;
 
       if (!wallet || !name) {
         return res.status(400).json({ error: 'wallet and name are required' });
+      }
+
+      if (typeof wallet !== 'string' || !isCallersWallet(req, wallet)) {
+        return res.status(403).json(WRONG_WALLET);
       }
 
       const sandboxAppId = 'sandbox_' + crypto.randomBytes(8).toString('hex');
@@ -536,6 +604,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
           appSecret: hashSecret(sandboxSecret),
           tier: 'BASIC',
           isActive: true,
+          developerEmail: wallet.toLowerCase(),
         },
       });
 
@@ -559,12 +628,16 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
   });
 
   // Get sandbox status
-  router.get('/sandbox/status', async (req: Request, res: Response) => {
+  router.get('/sandbox/status', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { wallet } = req.query;
 
       if (!wallet || typeof wallet !== 'string') {
         return res.status(400).json({ error: 'wallet is required' });
+      }
+
+      if (!isCallersWallet(req, wallet)) {
+        return res.status(403).json(WRONG_WALLET);
       }
 
       const sandboxApps = await prisma.agentApp.findMany({
@@ -600,7 +673,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
   });
 
   // Generate test token for sandbox
-  router.post('/sandbox/token', async (req: Request, res: Response) => {
+  router.post('/sandbox/token', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { wallet, appId } = req.body;
 
@@ -608,8 +681,17 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
         return res.status(400).json({ error: 'wallet and appId are required' });
       }
 
-      if (!appId.startsWith('sandbox_')) {
+      if (typeof wallet !== 'string' || !isCallersWallet(req, wallet)) {
+        return res.status(403).json(WRONG_WALLET);
+      }
+
+      if (typeof appId !== 'string' || !appId.startsWith('sandbox_')) {
         return res.status(400).json({ error: 'App must be a sandbox app' });
+      }
+
+      const sandboxApp = await prisma.agentApp.findUnique({ where: { appId } });
+      if (!sandboxApp || !sandboxApp.isActive || sandboxApp.developerEmail !== wallet.toLowerCase()) {
+        return res.status(404).json({ error: 'Sandbox app not found' });
       }
 
       const testToken = 'sandbox_tk_' + crypto.randomBytes(24).toString('hex');
@@ -625,6 +707,7 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
         update: {
           accessToken: hashToken(testToken),
           expiresAt,
+          revokedAt: null,
         },
         create: {
           walletAddress: wallet.toLowerCase(),
@@ -655,26 +738,22 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
   // Confidential Grant Management (RCRT Integration)
   // ============================================
 
-  router.post('/confidential-grant', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/confidential-grant', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const walletAddress = req.walletAddress;
+      const ownerId = req.user!.walletAddress;
       const { appId } = req.body;
 
-      if (!walletAddress) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
-
-      if (!appId) {
+      if (!appId || typeof appId !== 'string') {
         return res.status(400).json({ error: 'App ID required' });
       }
 
-      await prisma.$executeRaw`
-        INSERT INTO "ConfidentialGrant" ("ownerId", "appId", "grantedAt")
-        VALUES (${walletAddress}, ${appId}, NOW())
-        ON CONFLICT DO NOTHING
-      `;
-
-      logger.info(`Confidential grant added for app ${appId} by ${walletAddress}`);
+      const existing = await prisma.confidentialGrant.findFirst({
+        where: { ownerId, appId, revokedAt: null },
+      });
+      if (!existing) {
+        await prisma.confidentialGrant.create({ data: { ownerId, appId } });
+        logger.info(`Confidential grant added for app ${appId} by ${ownerId}`);
+      }
 
       res.json({ success: true, appId, granted: true });
     } catch (error) {
@@ -683,24 +762,17 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.delete('/confidential-grant/:appId', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.delete('/confidential-grant/:appId', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const walletAddress = req.walletAddress;
+      const ownerId = req.user!.walletAddress;
       const { appId } = req.params;
 
-      if (!walletAddress) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
+      await prisma.confidentialGrant.updateMany({
+        where: { ownerId, appId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
 
-      await prisma.$executeRaw`
-        UPDATE "ConfidentialGrant"
-        SET "revokedAt" = NOW()
-        WHERE "ownerId" = ${walletAddress}
-        AND "appId" = ${appId}
-        AND "revokedAt" IS NULL
-      `;
-
-      logger.info(`Confidential grant revoked for app ${appId} by ${walletAddress}`);
+      logger.info(`Confidential grant revoked for app ${appId} by ${ownerId}`);
 
       res.json({ success: true, appId, granted: false });
     } catch (error) {
@@ -709,19 +781,12 @@ export function createOAuthRoutes(prisma: any, logger: any): Router {
     }
   });
 
-  router.get('/confidential-grants', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  router.get('/confidential-grants', requireLogin, async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const walletAddress = req.walletAddress;
-
-      if (!walletAddress) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
-
-      const grants = await prisma.$queryRaw<any[]>`
-        SELECT * FROM "ConfidentialGrant"
-        WHERE "ownerId" = ${walletAddress}
-        ORDER BY "grantedAt" DESC
-      `;
+      const grants = await prisma.confidentialGrant.findMany({
+        where: { ownerId: req.user!.walletAddress },
+        orderBy: { grantedAt: 'desc' },
+      });
 
       res.json({ grants });
     } catch (error) {

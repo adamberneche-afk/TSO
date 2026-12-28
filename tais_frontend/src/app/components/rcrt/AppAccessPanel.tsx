@@ -35,13 +35,18 @@ export function AppAccessPanel({ walletAddress }: AppAccessPanelProps) {
       
       const [grantsResult, appsResult] = await Promise.all([
         grantApi.getConfidentialGrants(),
-        oauthApi.getApps(walletAddress).catch(() => [])
+        oauthApi.getApps(walletAddress).catch((error) => {
+          // The app list is for Genesis NFT holders; everyone else has none to show.
+          if (/Genesis NFT required/.test(error.message)) return [];
+          throw error;
+        })
       ]);
       
       setGrants(grantsResult.grants || []);
       setAvailableApps(appsResult || []);
     } catch (error) {
       console.error('Failed to load data:', error);
+      toast.error('Could not load app access. The list below may be incomplete.');
     } finally {
       setLoading(false);
     }

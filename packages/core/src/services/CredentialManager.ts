@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { safeStorage } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isNotFound } from '../utils/fsErrors';
 
 const SERVICE_NAME = 'THINK_TAIS';
 
@@ -43,8 +44,9 @@ export class CredentialManager {
       const encryptedBuffer = fs.readFileSync(storagePath);
       return safeStorage.decryptString(encryptedBuffer);
     } catch (error) {
-      // If the file doesn't exist or decryption fails, return null
-      return null;
+      // No key saved yet. A key that can't be read or decrypted is an error.
+      if (isNotFound(error)) return null;
+      throw error;
     }
   }
 
@@ -54,7 +56,8 @@ export class CredentialManager {
       fs.unlinkSync(storagePath);
       console.log('Keys cleared');
     } catch (error) {
-      // Ignore if file doesn't exist
+      // A key that could not be deleted is still on disk, so say so.
+      if (!isNotFound(error)) throw error;
       console.log('No keys to clear');
     }
   }
