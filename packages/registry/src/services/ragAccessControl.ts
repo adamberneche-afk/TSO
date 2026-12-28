@@ -89,8 +89,9 @@ export class RAGAccessControl {
       // Default to bronze for beta/testing - allows basic RAG access
       return 'bronze';
     } catch (error) {
+      // Not 'bronze': that would cut a gold holder's quota whenever a check fails.
       this.logger.error('Error getting user tier:', error);
-      return 'bronze'; // Default to bronze on error
+      throw error;
     }
   }
 

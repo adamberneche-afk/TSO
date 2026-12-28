@@ -468,6 +468,7 @@ function ConnectedAppsWidget() {
       setPermissions(perms || []);
     } catch (error) {
       console.error('Failed to load connected apps:', error);
+      toast.error('Could not load your connected apps.');
     } finally {
       setLoading(false);
     }
@@ -996,7 +997,9 @@ function AgentDetailModal({ agent, onClose, onDownload, onCopy, onDelete, onUpda
                     try {
                       const parsed = JSON.parse(e.target.value);
                       setEditedConfig({ ...editedConfig, agent: { ...editedConfig.agent, ...parsed } });
-                    } catch {}
+                    } catch {
+                      // Not valid JSON yet: the user is still typing.
+                    }
                   } : undefined}
                 />
                 <div className="bg-[#1a1a1a] px-4 py-2 border-t border-[#333333]">

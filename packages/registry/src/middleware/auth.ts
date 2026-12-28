@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { AuthService } from '../services/auth';
+import { AuthService, InvalidTokenError } from '../services/auth';
 import { PrismaClient } from '@prisma/client';
 
 /**
@@ -23,6 +23,15 @@ export interface AuthenticatedRequest extends Request {
   ipfs?: any;
 }
 
+/** 503 for a login that couldn't be checked, as opposed to one that is bad (401). */
+export function authUnavailable(req: AuthenticatedRequest, res: Response, error: unknown) {
+  (req.log || console).error({ error }, 'Could not check a login token');
+  return res.status(503).json({
+    error: 'Authentication unavailable',
+    message: 'Your login could not be checked. Please try again.'
+  });
+}
+
 /**
  * Validate JWT token middleware
  * Attaches user object to request if valid
@@ -30,7 +39,7 @@ export interface AuthenticatedRequest extends Request {
 export const authenticateToken = (
   authService: AuthService
 ) => {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization;
       const token = authService.extractTokenFromHeader(authHeader);
@@ -42,16 +51,18 @@ export const authenticateToken = (
         });
       }
 
-       const decoded = authService.validateToken(token);
+       const decoded = await authService.validateActiveToken(token);
        req.user = { walletAddress: decoded.walletAddress };
-
-       next();
     } catch (error) {
-      return res.status(401).json({ 
-        error: 'Authentication failed',
-        message: error instanceof Error ? error.message : 'Invalid token'
-      });
+      if (error instanceof InvalidTokenError) {
+        return res.status(401).json({
+          error: 'Authentication failed',
+          message: error.message
+        });
+      }
+      return authUnavailable(req, res, error);
     }
+    next();
   };
 };
 
@@ -62,21 +73,21 @@ export const authenticateToken = (
 export const optionalAuth = (
   authService: AuthService
 ) => {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization;
       const token = authService.extractTokenFromHeader(authHeader);
 
       if (token) {
-        const decoded = authService.validateToken(token);
+        const decoded = await authService.validateActiveToken(token);
         req.user = { walletAddress: decoded.walletAddress };
       }
-
-      next();
-    } catch {
-      // Invalid token, but optional so continue
-      next();
+    } catch (error) {
+      // A bad token is fine here, since signing in is optional. Failing to
+      // check one is not: the caller would silently be treated as signed out.
+      if (!(error instanceof InvalidTokenError)) return authUnavailable(req, res, error);
     }
+    next();
   };
 };
 

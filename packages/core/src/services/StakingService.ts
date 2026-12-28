@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs/promises';
 import { accessSync, readFileSync, writeFileSync } from 'fs';
 import { ethers } from 'ethers';
+import { isNotFound } from '../utils/fsErrors';
 import { TokenBalance, TokenType } from '@think/types';
 
 // Contract addresses
@@ -100,7 +101,10 @@ export class StakingService {
         }
       }
       this.cacheMap = validMap;
-    } catch {
+    } catch (error) {
+      // A cache: balances are fetched again, so carry on without it, but say so
+      // unless it simply isn't there yet.
+      if (!isNotFound(error)) console.warn('Ignoring an unreadable balance cache:', error);
     }
   }
 
@@ -151,7 +155,7 @@ export class StakingService {
       };
     } catch (error) {
       console.error(`Token balance check failed for ${walletAddress}:`, error);
-      return null;
+      throw error;
     }
   }
 
@@ -184,7 +188,7 @@ export class StakingService {
       };
     } catch (error) {
       console.error(`Staking info check failed for ${walletAddress}:`, error);
-      return null;
+      throw error;
     }
   }
 
@@ -233,7 +237,10 @@ export class StakingService {
       const [tokenBalance, stakingInfo] = await Promise.all([
         this.getTokenBalance(walletAddress),
         this.getStakingInfo(walletAddress),
-      ]);
+      ]).catch((error) => {
+        if (!cacheEntry) throw error;
+        return [null, null] as const;
+      });
 
       if (stakingInfo) {
         cacheEntry = {
@@ -248,28 +255,25 @@ export class StakingService {
         await this.saveCache();
       }
       // If the live fetch failed (e.g. RPC unreachable), fall back to
-      // whatever was cached -- even if stale -- rather than reporting 0.
+      // whatever was cached -- even if stale. With nothing cached there is no
+      // weight to give, so the error above goes to the caller, not a 0.
     }
 
     if (!cacheEntry) return 0;
 
-    try {
-      const stakedAmount = BigInt(ethers.parseUnits(cacheEntry.staked || "0", 18));
-      
-      // Staking weight calculation (0.0 - 1.0 scale)
-      if (stakedAmount >= BigInt(ethers.parseUnits("10000", 18))) {
-        return 1.0; // Maximum staking weight for whales
-      } else if (stakedAmount >= BigInt(ethers.parseUnits("1000", 18))) {
-        return 0.8; // High staking weight for large stakers
-      } else if (stakedAmount >= BigInt(ethers.parseUnits("100", 18))) {
-        return 0.6; // Medium staking weight for medium stakers
-      } else if (stakedAmount > BigInt(0)) {
-        return 0.4; // Low staking weight for small stakers
-      } else {
-        return 0.0; // No staking weight
-      }
-    } catch {
-      return 0.0;
+    const stakedAmount = BigInt(ethers.parseUnits(cacheEntry.staked || "0", 18));
+    
+    // Staking weight calculation (0.0 - 1.0 scale)
+    if (stakedAmount >= BigInt(ethers.parseUnits("10000", 18))) {
+      return 1.0; // Maximum staking weight for whales
+    } else if (stakedAmount >= BigInt(ethers.parseUnits("1000", 18))) {
+      return 0.8; // High staking weight for large stakers
+    } else if (stakedAmount >= BigInt(ethers.parseUnits("100", 18))) {
+      return 0.6; // Medium staking weight for medium stakers
+    } else if (stakedAmount > BigInt(0)) {
+      return 0.4; // Low staking weight for small stakers
+    } else {
+      return 0.0; // No staking weight
     }
   }
 
@@ -279,34 +283,25 @@ export class StakingService {
     totalWeight: number;
     canSkillPublish: boolean;
   }> {
-    try {
-      const [tokenBalance, stakingInfo] = await Promise.all([
-        this.getTokenBalance(walletAddress),
-        this.getStakingInfo(walletAddress)
-      ]);
+    const [tokenBalance, stakingInfo] = await Promise.all([
+      this.getTokenBalance(walletAddress),
+      this.getStakingInfo(walletAddress)
+    ]);
 
-      const tokenWeight = 0.3; // Token balance weight
-      const stakingWeight = await this.calculateStakingWeight(walletAddress);
-      const totalWeight = Math.min(1.0, tokenWeight + stakingWeight);
+    const tokenWeight = 0.3; // Token balance weight
+    const stakingWeight = await this.calculateStakingWeight(walletAddress);
+    const totalWeight = Math.min(1.0, tokenWeight + stakingWeight);
 
-      // Check combined requirements for skill publishing
-      const hasMinTokens = await this.verifyStakingRequirements("10", walletAddress);
-      const canSkillPublish = hasMinTokens.valid && totalWeight >= 0.5; // 50% weight requirement
+    // Check combined requirements for skill publishing
+    const hasMinTokens = await this.verifyStakingRequirements("10", walletAddress);
+    const canSkillPublish = hasMinTokens.valid && totalWeight >= 0.5; // 50% weight requirement
 
-      return {
-        tokenBalance,
-        stakingInfo,
-        totalWeight,
-        canSkillPublish
-      };
-    } catch (error) {
-      return {
-        tokenBalance: null,
-        stakingInfo: null,
-        totalWeight: 0,
-        canSkillPublish: false
-      };
-    }
+    return {
+      tokenBalance,
+      stakingInfo,
+      totalWeight,
+      canSkillPublish
+    };
   }
 
   async executeStake(walletAddress: string, amount: string, signer: ethers.Signer): Promise<{ success: boolean; error?: string }> {
@@ -369,10 +364,9 @@ export class StakingService {
 
   clearCache(): void {
     this.cacheMap.clear();
-    try {
-      fs.unlink(this.cachePath);
-    } catch {
-      // Ignore cleanup errors
-    }
+    fs.unlink(this.cachePath).catch((error) => {
+      // Entries expire by timestamp anyway, so a leftover file is harmless.
+      if (!isNotFound(error)) console.warn('Could not delete the staking cache:', error);
+    });
   }
 }

@@ -6,6 +6,7 @@ import { ethers } from 'ethers';
 import { SkillProvenanceSchema, IsnadLink } from '@think/types';
 import { TokenService } from './TokenService';
 import { StakingService } from './StakingService';
+import { isNotFound } from '../utils/fsErrors';
 import { verifySignature } from '../utils/signature';
 
 // Default to THINK Genesis Bundle for beta testing
@@ -90,7 +91,10 @@ export class IsnadService {
         }
       }
       this.cacheMap = validMap;
-    } catch {
+    } catch (error) {
+      // A cache: entries are signed and rebuilt by addLink, so carry on without
+      // it, but say so unless it simply isn't there yet.
+      if (!isNotFound(error)) console.warn('Ignoring an unreadable provenance cache:', error);
     }
   }
 
@@ -120,23 +124,17 @@ export class IsnadService {
   }
 
   private async verifyPublisherNft(walletAddress: string): Promise<boolean> {
-    try {
-      const contract = new ethers.Contract(this.publisherNftAddress, ABI, this.provider);
-      const balance: bigint = await contract.balanceOf(walletAddress);
-      return balance > 0n;
-    } catch {
-      return false;
-    }
+    // Throws when the chain can't be read: that is not "holds no NFT".
+    const contract = new ethers.Contract(this.publisherNftAddress, ABI, this.provider);
+    const balance: bigint = await contract.balanceOf(walletAddress);
+    return balance > 0n;
   }
 
   private async verifyAuditorNft(walletAddress: string): Promise<boolean> {
-    try {
-      const contract = new ethers.Contract(this.auditorNftAddress, ABI, this.provider);
-      const balance: bigint = await contract.balanceOf(walletAddress);
-      return balance > 0n;
-    } catch {
-      return false;
-    }
+    // Throws when the chain can't be read: that is not "holds no NFT".
+    const contract = new ethers.Contract(this.auditorNftAddress, ABI, this.provider);
+    const balance: bigint = await contract.balanceOf(walletAddress);
+    return balance > 0n;
   }
 
   async addLink(skillHash: string, link: IsnadLink): Promise<{ success: boolean; error?: string }> {
@@ -211,36 +209,31 @@ export class IsnadService {
 
     // Additional score from THINK token holdings
     if (walletAddress) {
-      try {
-        const stakingWeight = await this.stakingService.calculateStakingWeight(walletAddress);
-        score += Math.min(30, stakingWeight * 30); // Up to 30 points for staking
-      } catch (error) {
-        console.warn('Failed to get THINK staking weight for trust scoring:', error);
-      }
+      // Not caught: a score missing its staking part would look like a real, lower one.
+      const stakingWeight = await this.stakingService.calculateStakingWeight(walletAddress);
+      score += Math.min(30, stakingWeight * 30); // Up to 30 points for staking
     }
 
     return Math.min(1.0, score / 120); // Max score: 100 (60 from isnad + 30 from tokens + 30 from staking)
   }
 
   async verifyProvenance(provenance: any, walletAddress?: string): Promise<boolean> {
-    try {
-      const validated = SkillProvenanceSchema.parse(provenance);
+    const parsed = SkillProvenanceSchema.safeParse(provenance);
+    if (!parsed.success) return false;
+    const validated = parsed.data;
 
-      for (const link of validated.auditors) {
-        // See addLink above: this must be a real signature from
-        // link.wallet, not a hash of public fields anyone could compute.
-        const signaturePayload = `${link.role}:${link.wallet}:${link.timestamp}`;
-        const verification = verifySignature(signaturePayload, link.signature, link.wallet);
+    for (const link of validated.auditors) {
+      // See addLink above: this must be a real signature from
+      // link.wallet, not a hash of public fields anyone could compute.
+      const signaturePayload = `${link.role}:${link.wallet}:${link.timestamp}`;
+      const verification = verifySignature(signaturePayload, link.signature, link.wallet);
 
-        if (!verification.valid) {
-          return false;
-        }
+      if (!verification.valid) {
+        return false;
       }
-
-      const calculatedScore = await this.calculateTrustScore(validated.auditors, walletAddress);
-      return Math.abs(calculatedScore - validated.trust_score) < 0.01;
-    } catch {
-      return false;
     }
+
+    const calculatedScore = await this.calculateTrustScore(validated.auditors, walletAddress);
+    return Math.abs(calculatedScore - validated.trust_score) < 0.01;
   }
 }

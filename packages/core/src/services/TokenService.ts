@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs/promises';
 import { accessSync, readFileSync, writeFileSync } from 'fs';
 import { ethers } from 'ethers';
+import { isNotFound } from '../utils/fsErrors';
 import { TokenBalance, TokenType, TokenHolding } from '@think/types';
 
 const THINK_TOKEN_ADDRESS = '0xF9ff95468cb9A0cD57b8542bbc4c148e290Ff465';
@@ -77,7 +78,10 @@ export class TokenService {
         }
       }
       this.cacheMap = validMap;
-    } catch {
+    } catch (error) {
+      // A cache: balances are fetched again, so carry on without it, but say so
+      // unless it simply isn't there yet.
+      if (!isNotFound(error)) console.warn('Ignoring an unreadable balance cache:', error);
     }
   }
 
@@ -128,7 +132,7 @@ export class TokenService {
       };
     } catch (error) {
       console.error(`Token balance check failed for ${walletAddress}:`, error);
-      return null;
+      throw error;
     }
   }
 
@@ -168,7 +172,7 @@ export class TokenService {
       };
     } catch (error) {
       console.error(`Token holdings check failed for ${walletAddress}:`, error);
-      return null;
+      throw error;
     }
   }
 
@@ -205,8 +209,9 @@ export class TokenService {
       const availableBalance = ethers.parseUnits(thinkBalance.balance, thinkBalance.decimals || 18);
       return BigInt(availableBalance) >= amount;
     } catch (error) {
+      // Rethrown: a failed lookup is not a balance below the minimum.
       console.error(`THINK token verification failed:`, error);
-      return false;
+      throw error;
     }
   }
 
@@ -225,7 +230,10 @@ export class TokenService {
       // always returned 0 for every wallet. Fetch a real balance on a
       // miss or stale entry and persist it via the existing (until now
       // unused) signed-cache infrastructure.
-      const tokenBalance = await this.getTokenBalance(walletAddress);
+      const tokenBalance = await this.getTokenBalance(walletAddress).catch((error) => {
+        if (!cacheEntry) throw error;
+        return null;
+      });
       if (tokenBalance) {
         cacheEntry = {
           balance: tokenBalance.balance,
@@ -237,31 +245,28 @@ export class TokenService {
         await this.saveCache();
       }
       // If the live fetch failed, fall back to whatever was cached (even
-      // if stale) rather than reporting 0.
+      // if stale). With nothing cached there is no score to give, so the
+      // error above goes to the caller instead of a 0.
     }
 
     if (!cacheEntry) return 0;
 
-    try {
-      const balance = ethers.parseUnits(cacheEntry.balance, cacheEntry.decimals || 18);
-      const bigBalance = BigInt(balance);
-      
-      // Trust scoring based on THINK token holdings
-      if (bigBalance >= BigInt(ethers.parseUnits('10000', 18))) {
-        return 1.0; // Maximum trust for whale holders
-      } else if (bigBalance >= BigInt(ethers.parseUnits('1000', 18))) {
-        return 0.8; // High trust for large holders
-      } else if (bigBalance >= BigInt(ethers.parseUnits('100', 18))) {
-        return 0.6; // Medium trust for medium holders
-      } else if (bigBalance >= BigInt(ethers.parseUnits('10', 18))) {
-        return 0.4; // Low trust for small holders
-      } else if (bigBalance > BigInt(0)) {
-        return 0.2; // Minimal trust for dust holders
-      } else {
-        return 0.0; // No trust for non-holders
-      }
-    } catch {
-      return 0.0;
+    const balance = ethers.parseUnits(cacheEntry.balance, cacheEntry.decimals || 18);
+    const bigBalance = BigInt(balance);
+    
+    // Trust scoring based on THINK token holdings
+    if (bigBalance >= BigInt(ethers.parseUnits('10000', 18))) {
+      return 1.0; // Maximum trust for whale holders
+    } else if (bigBalance >= BigInt(ethers.parseUnits('1000', 18))) {
+      return 0.8; // High trust for large holders
+    } else if (bigBalance >= BigInt(ethers.parseUnits('100', 18))) {
+      return 0.6; // Medium trust for medium holders
+    } else if (bigBalance >= BigInt(ethers.parseUnits('10', 18))) {
+      return 0.4; // Low trust for small holders
+    } else if (bigBalance > BigInt(0)) {
+      return 0.2; // Minimal trust for dust holders
+    } else {
+      return 0.0; // No trust for non-holders
     }
   }
 

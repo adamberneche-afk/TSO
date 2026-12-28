@@ -337,7 +337,7 @@ import { createRCRTRoutes } from './routes/rcrt';
 import { createKBRoutes } from './routes/kb';
 
 apiV1Router.use('/sdk/auth', createSDKAuthRoutes(skillsPrisma, logger));
-apiV1Router.use('/oauth', createOAuthRoutes(skillsPrisma, logger));
+apiV1Router.use('/oauth', createOAuthRoutes(skillsPrisma, logger, authMiddleware));
 apiV1Router.use('/agent', createAgentRoutes(skillsPrisma, logger));
 apiV1Router.use('/billing', rateLimiters.authenticated, authMiddleware, createBillingRoutes(skillsPrisma, logger));
 apiV1Router.use('/enterprise', rateLimiters.authenticated, authMiddleware, createEnterpriseRoutes(skillsPrisma, logger));
@@ -384,7 +384,7 @@ apiV1Router.use('/memory', authMiddleware, createMemoryBackupRoutes(skillsPrisma
 // wallet only from req.user and 401 where authentication is required
 // (GET /status intentionally stays soft -- see rcrt.ts).
 apiV1Router.use('/rcrt', rateLimiters.rcrt, optionalAuthMiddleware, createRCRTRoutes(ragPrisma, logger));
-apiV1Router.use('/kb', createKBRoutes(prisma, logger));
+apiV1Router.use('/kb', createKBRoutes(prisma, logger, authMiddleware));
 
 // ============================================
 // CTO Agent Routes

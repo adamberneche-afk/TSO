@@ -243,6 +243,7 @@ export class TAISAgent {
   async listApps(): Promise<{ apps: AppInfo[] }> {
     const response = await this.client.get('/api/v1/oauth/apps', {
       params: { wallet: this.tokens?.walletAddress },
+      headers: this.getAuthHeaders(),
     });
 
     return response.data;
@@ -251,6 +252,7 @@ export class TAISAgent {
   async listPermissions(wallet: string, appId?: string): Promise<{ permissions: PermissionInfo[] }> {
     const response = await this.client.get('/api/v1/oauth/permissions', {
       params: { wallet, app_id: appId },
+      headers: this.getAuthHeaders(),
     });
 
     return response.data;

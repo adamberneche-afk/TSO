@@ -2,6 +2,15 @@ import { ethers } from 'ethers';
 import jwt from 'jsonwebtoken';
 import crypto, { timingSafeEqual } from 'crypto';
 import { PrismaClient } from '@prisma/client';
+import { TokenBlacklistService } from './tokenBlacklist';
+
+/** The token itself is bad (malformed, expired, logged out): a 401, never a 5xx. */
+export class InvalidTokenError extends Error {
+  constructor(message = 'Invalid or expired token') {
+    super(message);
+    this.name = 'InvalidTokenError';
+  }
+}
 
 /**
  * Authentication Service
@@ -39,19 +48,12 @@ export class AuthService {
       'dev-secret'
     ];
     
+    const secretBytes = Buffer.from(jwtSecret);
     for (const defaultVal of defaults) {
-      if (jwtSecret.length === defaultVal.length) {
-        try {
-          const isDefault = timingSafeEqual(
-            Buffer.from(jwtSecret),
-            Buffer.from(defaultVal)
-          );
-          if (isDefault) {
-            throw new Error('JWT_SECRET cannot be a default value');
-          }
-        } catch {
-          // Length mismatch, continue to next check
-        }
+      const defaultBytes = Buffer.from(defaultVal);
+      // timingSafeEqual throws on unequal byte lengths, so compare those first.
+      if (secretBytes.length === defaultBytes.length && timingSafeEqual(secretBytes, defaultBytes)) {
+        throw new Error('JWT_SECRET cannot be a default value');
       }
     }
 
@@ -131,7 +133,9 @@ export class AuthService {
   }
 
   /**
-   * Validate JWT token
+   * Validate a JWT's signature and expiry only. It does NOT know about
+   * logout: anything deciding whether to serve a request must use
+   * validateActiveToken.
    */
   validateToken(token: string): JWTPayload {
     try {
@@ -142,8 +146,21 @@ export class AuthService {
 
       return decoded;
     } catch (error) {
-      throw new Error('Invalid or expired token');
+      throw new InvalidTokenError();
     }
+  }
+
+  /**
+   * Validate a JWT and check that it hasn't been logged out. Throws
+   * InvalidTokenError for a bad or logged-out token. A failed blacklist
+   * read is rethrown as it is: "couldn't check" must not pass as "fine".
+   */
+  async validateActiveToken(token: string): Promise<JWTPayload> {
+    const decoded = this.validateToken(token);
+    if (await new TokenBlacklistService(this.prisma).isBlacklisted(token)) {
+      throw new InvalidTokenError();
+    }
+    return decoded;
   }
 
   /**

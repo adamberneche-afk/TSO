@@ -18,6 +18,7 @@ module.exports = {
       module: { type: 'commonjs' },
     }],
   },
+  globalSetup: '<rootDir>/jest.globalSetup.js',
   setupFilesAfterEnv: ['<rootDir>/src/__tests__/setup.ts'],
   collectCoverageFrom: [
     'src/**/*.ts',

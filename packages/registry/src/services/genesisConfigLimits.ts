@@ -141,7 +141,15 @@ interface NFTOwnershipResult {
   isHolder: boolean;
   tokenCount: number;
   tokenIds: string[];
-  error?: string;
+}
+
+/** The chain couldn't be asked. Not the same as "holds no NFT": callers answer 503. */
+export class NFTCheckError extends Error {
+  readonly statusCode = 503;
+  constructor() {
+    super('Unable to verify NFT ownership. Please try again later.');
+    this.name = 'NFTCheckError';
+  }
 }
 
 interface ConfigCheckResult {
@@ -157,6 +165,7 @@ interface ConfigCheckResult {
  * Verify NFT ownership for a wallet address
  * Returns all token IDs owned by the wallet
  * Uses multiple RPC providers with fallback
+ * Throws NFTCheckError when none of them answers
  */
 export async function verifyNFTOwnership(walletAddress: string): Promise<NFTOwnershipResult> {
   console.log(`[NFT Verify] Checking ownership for ${walletAddress}`);
@@ -174,43 +183,7 @@ export async function verifyNFTOwnership(walletAddress: string): Promise<NFTOwne
     return await verifyWithFallbackRPC(walletAddress);
   } catch (error) {
     console.error('[NFT Verify] All RPC providers failed:', error);
-    
-    return {
-      isHolder: false,
-      tokenCount: 0,
-      tokenIds: [],
-      error: 'Unable to verify NFT ownership. Please try again later.'
-    };
-  }
-}
-
-/**
- * Check if a specific wallet owns a specific token
- */
-export async function verifyTokenOwnership(
-  walletAddress: string, 
-  tokenId: string
-): Promise<boolean> {
-  try {
-    // Try each RPC provider
-    for (const rpcUrl of RPC_PROVIDERS) {
-      try {
-        console.log(`[NFT Verify] Trying RPC: ${rpcUrl}`);
-        const provider = new ethers.JsonRpcProvider(rpcUrl, 1);
-        const contract = new ethers.Contract(GENESIS_CONTRACT, ERC721_ABI, provider);
-        
-        const owner = await contract.ownerOf(tokenId);
-        console.log(`[NFT Verify] Token ${tokenId} owner: ${owner}`);
-        return owner.toLowerCase() === walletAddress.toLowerCase();
-      } catch (err: any) {
-        console.warn(`[NFT Verify] RPC ${rpcUrl} failed for token check:`, err.message || err);
-        continue;
-      }
-    }
-    return false;
-  } catch (error) {
-    console.error('Token ownership verification error:', error);
-    return false;
+    throw new NFTCheckError();
   }
 }
 
@@ -237,17 +210,6 @@ export async function canCreateConfiguration(walletAddress: string): Promise<Con
       remaining: 0,
       tokenCount: 0,
       error: 'Wallet does not hold any THINK Agent Bundle NFTs'
-    };
-  }
-  
-  if (ownership.error) {
-    return {
-      allowed: false,
-      currentCount: 0,
-      limit: 0,
-      remaining: 0,
-      tokenCount: 0,
-      error: ownership.error
     };
   }
   
@@ -371,7 +333,12 @@ export async function updateConfiguration(
   if (!existing) {
     throw new Error('Configuration not found or access denied');
   }
-  
+
+  // The version snapshot below needs the wallet's tier, which decides how many
+  // old versions are pruned. Check now (the result is cached), so a failure
+  // leaves the configuration untouched instead of half saved.
+  await verifyNFTOwnership(walletAddress);
+
   // Check if personality changed and increment version if so
   const personalityChanged = updates.personalityMd !== undefined && 
     updates.personalityMd !== existing.personalityMd;
@@ -514,7 +481,10 @@ export function clearNFTCache(walletAddress: string): void {
 /**
  * Verify NFT ownership with multiple RPC fallback
  */
-async function verifyWithFallbackRPC(walletAddress: string): Promise<NFTOwnershipResult> {
+async function verifyWithFallbackRPC(wallet: string): Promise<NFTOwnershipResult> {
+  // ethers rejects a mixed-case address whose checksum is wrong, which would
+  // look like every provider being down. Lower case carries no checksum.
+  const walletAddress = wallet.toLowerCase();
   let lastError: Error | null = null;
   
   for (const rpcUrl of RPC_PROVIDERS) {

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
-import { AuthService } from '../services/auth';
+import { AuthService, InvalidTokenError } from '../services/auth';
+import { authUnavailable } from '../middleware/auth';
 import { ApiKeyService } from '../services/apiKey';
 import { authLoginSchema, apiKeySchema, validateInput, sanitizeValidationErrors } from '../validation/schemas';
 
@@ -113,7 +114,7 @@ router.post('/verify', async (req: AuthenticatedRequest, res: Response) => {
       });
     }
     
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
     res.json({
       valid: true,
@@ -121,6 +122,7 @@ router.post('/verify', async (req: AuthenticatedRequest, res: Response) => {
       expiresAt: new Date(decoded.exp * 1000).toISOString()
     });
   } catch (error) {
+    if (!(error instanceof InvalidTokenError)) return authUnavailable(req, res, error);
     res.status(401).json({
       valid: false,
       error: 'Invalid or expired token'
@@ -150,7 +152,7 @@ router.post('/api-key', async (req: AuthenticatedRequest, res: Response) => {
     }
     
     // Validate JWT
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
     // Squad Beta: Validate input
     const validation = validateInput(apiKeySchema, req.body);
@@ -178,6 +180,7 @@ router.post('/api-key', async (req: AuthenticatedRequest, res: Response) => {
       message: 'Store this API key securely. It will not be shown again.'
     });
   } catch (error) {
+    if (!(error instanceof InvalidTokenError)) return authUnavailable(req, res, error);
      req.log?.error({ error }, 'API key generation error');
     res.status(401).json({
       error: 'Authentication failed',
@@ -205,7 +208,7 @@ router.get('/api-keys', async (req: AuthenticatedRequest, res: Response) => {
       });
     }
     
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
     // Get user's API keys
     const keys = await apiKeyService.listKeys(decoded.walletAddress);
@@ -215,6 +218,7 @@ router.get('/api-keys', async (req: AuthenticatedRequest, res: Response) => {
       total: keys.length
     });
   } catch (error) {
+    if (!(error instanceof InvalidTokenError)) return authUnavailable(req, res, error);
     res.status(401).json({
       error: 'Authentication failed'
     });
@@ -243,7 +247,7 @@ router.post('/logout', async (req: AuthenticatedRequest, res: Response) => {
     }
     
     // Validate token first
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
     // Add token to blacklist
     await tokenBlacklist.blacklistToken(token, decoded.walletAddress);
@@ -257,6 +261,7 @@ router.post('/logout', async (req: AuthenticatedRequest, res: Response) => {
       walletAddress: decoded.walletAddress
     });
   } catch (error) {
+    if (!(error instanceof InvalidTokenError)) return authUnavailable(req, res, error);
      req.log?.error({ error }, 'Logout failed');
     res.status(401).json({
       error: 'Logout failed',
@@ -277,7 +282,7 @@ router.get('/memory-preferences', async (req: AuthenticatedRequest, res: Respons
       return res.status(401).json({ error: 'Authentication required' });
     }
     
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
     let prefs = await (req.prisma as PrismaClient).memoryReportPreferences.findUnique({
       where: { walletAddress: decoded.walletAddress },
@@ -291,6 +296,7 @@ router.get('/memory-preferences', async (req: AuthenticatedRequest, res: Respons
     
     res.json(prefs);
   } catch (error) {
+    if (error instanceof InvalidTokenError) return res.status(401).json({ error: 'Authentication failed' });
     res.status(500).json({ error: 'Failed to fetch preferences' });
   }
 });
@@ -307,7 +313,7 @@ router.patch('/memory-preferences', async (req: AuthenticatedRequest, res: Respo
       return res.status(401).json({ error: 'Authentication required' });
     }
     
-    const decoded = authService.validateToken(token);
+    const decoded = await authService.validateActiveToken(token);
     
      const {
        reportFrequency,
@@ -347,6 +353,7 @@ router.patch('/memory-preferences', async (req: AuthenticatedRequest, res: Respo
     
     res.json(prefs);
   } catch (error) {
+    if (error instanceof InvalidTokenError) return res.status(401).json({ error: 'Authentication failed' });
     res.status(500).json({ error: 'Failed to update preferences' });
   }
 });

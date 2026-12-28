@@ -5,6 +5,7 @@ import { accessSync, readFileSync, writeFileSync } from 'fs';
 import { ethers } from 'ethers';
 import { AuditReport, YARAFinding, AuditReportSchema } from '@think/types';
 import { verifySignature } from '../utils/signature';
+import { isNotFound } from '../utils/fsErrors';
 
 // Default to THINK Genesis Bundle for beta testing
 // Future: Custom contracts deployed via $THINK staking
@@ -27,6 +28,7 @@ export class AuditRegistry {
   private maliciousSkills: Set<string> = new Set();
   private signingKey: string | null = null;
   private auditorNftAddress: string;
+  private loaded: Promise<void>;
 
   constructor(rpcUrl: string, userDataPath: string, auditorNftAddress?: string) {
     this.provider = new ethers.JsonRpcProvider(rpcUrl, 1);
@@ -36,7 +38,10 @@ export class AuditRegistry {
     this.auditorNftAddress = auditorNftAddress || DEFAULT_AUDITOR_NFT;
     
     this.ensureSigningKey();
-    this.loadCache();
+    this.loaded = this.loadCache();
+    // Every method below awaits `loaded` and gets this error; without a handler
+    // here, Node would also end the process before the first call.
+    this.loaded.catch((error) => console.error('Failed to load the audit registry:', error));
   }
 
   // Synchronous by design -- see the matching comment in TokenService's
@@ -74,7 +79,10 @@ export class AuditRegistry {
 
       const malicious = parsed.malicious || [];
       this.maliciousSkills = new Set(malicious);
-    } catch {
+    } catch (error) {
+      // No file yet is a new install. Anything else would leave the list of
+      // malicious skills empty and every skill looking safe.
+      if (!isNotFound(error)) throw error;
     }
   }
 
@@ -96,13 +104,10 @@ export class AuditRegistry {
   }
 
   private async verifyAuditorNft(walletAddress: string): Promise<boolean> {
-    try {
-      const contract = new ethers.Contract(this.auditorNftAddress, ABI, this.provider);
-      const balance: bigint = await contract.balanceOf(walletAddress);
-      return balance > 0n;
-    } catch {
-      return false;
-    }
+    // Throws when the chain can't be read: that is not "holds no NFT".
+    const contract = new ethers.Contract(this.auditorNftAddress, ABI, this.provider);
+    const balance: bigint = await contract.balanceOf(walletAddress);
+    return balance > 0n;
   }
 
   private verifyReportSignature(report: AuditReport): boolean {
@@ -119,6 +124,7 @@ export class AuditRegistry {
 
   async submitAudit(report: AuditReport): Promise<{ success: boolean; error?: string }> {
     try {
+      await this.loaded;
       const validated = AuditReportSchema.parse(report);
 
       const hasAuditorNft = await this.verifyAuditorNft(report.auditor);
@@ -163,18 +169,22 @@ export class AuditRegistry {
   }
 
   async getAudits(skillHash: string): Promise<AuditReport[]> {
+    await this.loaded;
     return this.cacheMap.get(skillHash) || [];
   }
 
   async isSkillMalicious(skillHash: string): Promise<boolean> {
+    await this.loaded;
     return this.maliciousSkills.has(skillHash);
   }
 
   async queryMaliciousSkills(): Promise<string[]> {
+    await this.loaded;
     return Array.from(this.maliciousSkills);
   }
 
   async getSkillsByAuditor(auditor: string): Promise<Record<string, AuditReport[]>> {
+    await this.loaded;
     const result: Record<string, AuditReport[]> = {};
 
     for (const [skillHash, audits] of this.cacheMap.entries()) {
@@ -194,6 +204,7 @@ export class AuditRegistry {
     malicious: number;
     uniqueAuditors: number;
   }> {
+    await this.loaded;
     const audits = this.cacheMap.get(skillHash) || [];
 
     const summary = {
@@ -229,6 +240,7 @@ export class AuditRegistry {
   }
 
   async getRecentAudits(limit: number = 50): Promise<AuditReport[]> {
+    await this.loaded;
     const allAudits: AuditReport[] = [];
 
     for (const audits of this.cacheMap.values()) {
@@ -243,6 +255,7 @@ export class AuditRegistry {
   }
 
   async exportAuditData(): Promise<string> {
+    await this.loaded;
     const data = {
       reports: Object.fromEntries(this.cacheMap),
       malicious: Array.from(this.maliciousSkills),
@@ -254,6 +267,7 @@ export class AuditRegistry {
 
   async importAuditData(jsonData: string): Promise<{ success: boolean; imported: number; error?: string }> {
     try {
+      await this.loaded;
       const data = JSON.parse(jsonData);
 
       let imported = 0;
@@ -261,15 +275,12 @@ export class AuditRegistry {
         if (!Array.isArray(reports)) continue;
 
         for (const report of reports as AuditReport[]) {
-          try {
-            if (AuditReportSchema.safeParse(report).success) {
-              if (!this.cacheMap.has(skillHash)) {
-                this.cacheMap.set(skillHash, []);
-              }
-              this.cacheMap.get(skillHash)!.push(report);
-              imported++;
+          if (AuditReportSchema.safeParse(report).success) {
+            if (!this.cacheMap.has(skillHash)) {
+              this.cacheMap.set(skillHash, []);
             }
-          } catch {
+            this.cacheMap.get(skillHash)!.push(report);
+            imported++;
           }
         }
       }

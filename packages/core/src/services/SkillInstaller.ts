@@ -8,6 +8,7 @@ import { IsnadService } from './IsnadService';
 import { AuditRegistry } from './AuditRegistry';
 import { SandboxService } from './SandboxService';
 import { TokenService } from './TokenService';
+import { isNotFound } from '../utils/fsErrors';
 
 const MAX_SKILL_SIZE_BYTES = 1024 * 1024;
 
@@ -377,23 +378,23 @@ export class SkillInstaller {
 
   async listInstalledSkills(): Promise<string[]> {
     try {
-      const entries = await fs.readdir(this.skillsPath);
-      return entries.filter(async (entry) => {
-        const stat = await fs.stat(path.join(this.skillsPath, entry));
-        return stat.isDirectory();
-      });
-    } catch {
-      return [];
+      const entries = await fs.readdir(this.skillsPath, { withFileTypes: true });
+      return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    } catch (error) {
+      if (isNotFound(error)) return []; // nothing installed yet
+      throw error;
     }
   }
 
   async getInstalledSkillManifest(skillName: string): Promise<SkillManifest | null> {
+    if (!SKILL_NAME_PATTERN.test(skillName)) return null; // no such skill can be installed
     try {
       const manifestPath = path.join(this.resolveSkillDir(skillName), 'manifest.json');
       const data = await fs.readFile(manifestPath, 'utf-8');
       return JSON.parse(data) as SkillManifest;
-    } catch {
-      return null;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
     }
   }
 }
