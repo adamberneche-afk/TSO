@@ -352,7 +352,7 @@ function summarize(results, { declaredCount, find = findException }) {
       r.exception = find('header-drift', `${r.service} ${r.declaredPath} ${r.header}`);
       if (r.exception) continue;
     }
-    if (r.status !== 'ok') findings.push({ status: r.status, detail: r.detail, url: r.url });
+    if (!['ok', 'suspended'].includes(r.status)) findings.push({ status: r.status, detail: r.detail, url: r.url });
   }
 
   return { healthy: findings.length === 0, findings, results };
@@ -362,7 +362,7 @@ function report(summary) {
   const lines = ['header-drift -- render.yaml vs live response headers', ''];
 
   for (const r of summary.results) {
-    const mark = r.status === 'ok' ? '✓' : '✗';
+    const mark = { ok: '✓', suspended: '-' }[r.status] || '✗';
     lines.push(`${mark} ${r.service} ${r.declaredPath} [${r.header}]: ${r.status}`);
     lines.push(`   ${r.detail}`);
     if (r.exception) lines.push(`   accepted until ${r.exception.until} (${r.exception.owner}): ${r.exception.reason}`);
@@ -373,7 +373,9 @@ function report(summary) {
   lines.push('');
   if (summary.healthy) {
     const accepted = summary.results.filter((r) => r.exception).length;
-    lines.push(
+    const suspended = summary.results.filter((r) => r.status === 'suspended').length;
+    if (suspended) lines.push(`${suspended} rule(s) not checked: the service is suspended.`);
+    else lines.push(
       accepted
         ? `No new drift. ${accepted} known difference(s) accepted for now, see above.`
         : 'Live headers match every rule render.yaml declares.'
@@ -399,7 +401,7 @@ function originFor(serviceName) {
   }
 }
 
-async function run({ yamlText = fs.readFileSync(RENDER_YAML, 'utf8'), fetchImpl = fetch } = {}) {
+async function run({ yamlText = fs.readFileSync(RENDER_YAML, 'utf8'), fetchImpl = fetch, services = SERVICES } = {}) {
   const declared = parseDeclaredHeaders(yamlText);
   const results = [];
   let declaredCount = 0;
@@ -422,7 +424,15 @@ async function run({ yamlText = fs.readFileSync(RENDER_YAML, 'utf8'), fetchImpl 
       }
       continue;
     }
-    results.push(...(await checkService(serviceName, declarations, origin, { fetchImpl })));
+    const checked = await checkService(serviceName, declarations, origin, { fetchImpl });
+    const { suspendedSince } = services[serviceName];
+    // Only complete silence: a suspended service that answers anything is back.
+    const silent = checked.every((r) => ['unreachable', 'unverifiable'].includes(r.status));
+    results.push(
+      ...(suspendedSince && silent
+        ? checked.map((r) => ({ ...r, status: 'suspended', detail: `not checked: suspended on purpose since ${suspendedSince}` }))
+        : checked)
+    );
   }
 
   return summarize(results, { declaredCount });

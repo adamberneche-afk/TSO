@@ -1,6 +1,6 @@
 # TAIS (TSO)
 
-**Status, 2026-12-28:** not usable by anyone yet. The registry's database was deleted when its free plan ran out, so the live backend answers with errors. [HANDOFF.md](HANDOFF.md) says what is live and what is waiting on a decision.
+**Status, 2026-12-28:** not live. The registry's database was deleted when its free plan ran out, and both Render services are suspended. [HANDOFF.md](HANDOFF.md) says what is live and what is waiting on a decision.
 
 ## What this is for
 

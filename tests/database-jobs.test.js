@@ -29,11 +29,11 @@ test('database jobs are scheduled exactly when there is a database', () => {
   }
 });
 
-test('the backend is not still marked suspended once there is a database', () => {
+test('no service is still marked suspended once there is a database', () => {
   if (!hasLiveDatabase(MANAGED_DATABASES)) return;
-  assert.equal(
-    SERVICES['tais-registry'].suspendedSince,
-    undefined,
-    'deploy main, then remove suspendedSince from tools/deploy-drift/services.js so deploy-drift checks the backend again'
+  assert.deepEqual(
+    Object.keys(SERVICES).filter((name) => SERVICES[name].suspendedSince),
+    [],
+    'deploy main, then remove suspendedSince from tools/deploy-drift/services.js so the drift jobs check the service again'
   );
 });

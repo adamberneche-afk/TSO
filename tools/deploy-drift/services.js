@@ -9,15 +9,16 @@
 // packages/registry never makes tais-frontend look drifted, and vice versa.
 // =============================================================================
 
+// `suspendedSince` marks a service the owner has suspended on Render. Not
+// answering is then expected, here and in header-drift; if it does answer it is
+// checked as usual, so a resume that brings back old code still goes red.
+// Remove it when the service is back (tests/database-jobs.test.js insists once
+// there is a database).
 const SERVICES = {
   'tais-registry': {
     label: 'Registry (Render)',
     versionUrl: 'https://tso.onrender.com/api/version',
     gitPaths: ['packages/registry'],
-    // Suspended on Render by the owner: it has no database. While this is set,
-    // not answering is expected; answering is checked as usual, so a resume
-    // that brings back the old code still goes red. Remove it when the service
-    // is back (tests/database-jobs.test.js insists once there is a database).
     suspendedSince: '2026-12-28',
   },
   'tais-frontend': {
@@ -30,6 +31,7 @@ const SERVICES = {
     label: 'Frontend (Render)',
     versionUrl: 'https://tais-frontend.onrender.com/version.json',
     gitPaths: ['tais_frontend'],
+    suspendedSince: '2026-12-28',
   },
 };
 

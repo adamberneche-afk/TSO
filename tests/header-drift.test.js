@@ -21,6 +21,7 @@ const {
   resolveConcretePath,
   checkService,
   summarize,
+  run,
   report,
   originFor,
 } = require('../tools/header-drift/check.js');
@@ -292,4 +293,20 @@ test('originFor: derives an origin from deploy-drift\'s known services', () => {
 
 test('originFor: an unknown service has no origin', () => {
   assert.equal(originFor('not-a-service'), null);
+});
+
+test('run: a suspended service may be silent, but is checked as usual if it answers', async () => {
+  const yamlText = require('fs').readFileSync(require('path').join(__dirname, '..', 'render.yaml'), 'utf8');
+  const check = (fetchImpl, services) => run({ yamlText, fetchImpl, services: { 'tais-frontend': services } });
+  const off = async () => ({ ok: false, status: 503 });
+  const on = async () => ({ ok: true, status: 200, text: async () => '<script src="/assets/a.js">', headers: new Headers() });
+
+  const silent = await check(off, { suspendedSince: '2026-12-28' });
+  assert.equal(silent.healthy, true);
+  assert.ok(silent.results.length > 0 && silent.results.every((r) => r.status === 'suspended'));
+  assert.doesNotMatch(report(silent), /match every rule/);
+
+  assert.equal((await check(off, {})).healthy, false, 'silence is only expected when suspended');
+  const back = await check(on, { suspendedSince: '2026-12-28' });
+  assert.ok(back.results.every((r) => r.status === 'missing'));
 });
