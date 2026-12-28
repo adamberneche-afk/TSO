@@ -12,6 +12,8 @@ function generateAPIKey(): string {
 }
 
 // Only the hash is stored, as ApiKeyService does for its own keys.
+// A fast hash is right here: the key is 256 random bits, not a password, so
+// there is nothing to guess.
 function hashAPIKey(key: string): string {
   return crypto.createHash('sha256').update(key).digest('hex');
 }

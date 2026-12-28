@@ -458,7 +458,7 @@ apiV1Router.use(metricsMiddleware);
 // call) were all reachable by anyone on the internet. Gated the whole
 // router behind the same authMiddleware+adminMiddleware pair used for
 // '/admin', since none of this is meant for public consumption.
-app.use('/monitoring', authMiddleware, adminMiddleware, monitoringRoutes);
+app.use('/monitoring', rateLimiters.standard, authMiddleware, adminMiddleware, monitoringRoutes);
 
 // Admin migration fix endpoint (run once to fix failed migrations)
 //
@@ -467,7 +467,7 @@ app.use('/monitoring', authMiddleware, adminMiddleware, monitoringRoutes);
 // first, this 401'd unconditionally for every caller -- including real
 // admins with valid credentials -- since req.user was always undefined.
 import { migrationFixRoutes } from './routes/migrationFix';
-app.use('/admin/migration', authMiddleware, adminMiddleware, migrationFixRoutes);
+app.use('/admin/migration', rateLimiters.standard, authMiddleware, adminMiddleware, migrationFixRoutes);
 
 // Cron endpoints (protected by secret)
 import cronRoutes from './routes/cron';
