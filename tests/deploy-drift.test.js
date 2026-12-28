@@ -14,6 +14,7 @@ const {
   evaluateService,
   buildIssueBody,
   liveContains,
+  unexcusedFailures,
   publishServiceStatus,
   issueTitle,
   issueLabel
@@ -125,7 +126,7 @@ test('liveContains asks git about ancestry, and passes on an error that is neith
 
 test('evaluateService reports unreachable when the live poll itself failed, without ever consulting git', () => {
   let called = false;
-  const result = evaluateService('tais-registry', { ok: false, reason: 'timed out' }, () => { called = true; return { sha: SHA_A }; });
+  const result = evaluateService('tais-registry', { ok: false, reason: 'timed out' }, () => { called = true; return { sha: SHA_A }; }, undefined, { 'tais-registry': {} });
   assert.equal(result.status, 'unreachable');
   assert.equal(result.reason, 'timed out');
   assert.equal(called, false);
@@ -248,4 +249,31 @@ test('publishServiceStatus run twice on the same drift keeps one issue and adds 
   assert.equal((await publishServiceStatus('o', 'r', 't', drift, { fetchImpl })).action, 'updated');
   assert.equal(issues.length, 1);
   assert.equal(calls.filter((m) => m === 'POST').length, 1);
+});
+
+test('a service suspended on purpose may be silent, but is checked like any other if it answers', () => {
+  const services = { x: { suspendedSince: '2026-12-28' } };
+  const evaluate = (live, contains) => evaluateService('x', live, () => ({ sha: SHA_A }), () => contains, services);
+  const silent = evaluate({ ok: false, reason: 'HTTP 503' });
+  assert.equal(silent.status, 'suspended');
+  assert.deepEqual(unexcusedFailures([silent], () => null), []);
+
+  const resumedOnOldCode = evaluate({ ok: true, sha: SHA_B }, false);
+  assert.equal(resumedOnOldCode.status, 'drift');
+  assert.deepEqual(unexcusedFailures([resumedOnOldCode]), [resumedOnOldCode], 'no exception excuses it');
+});
+
+test('publishServiceStatus closes the open issue of a suspended service once, and the next run does nothing', async () => {
+  const issue = { number: 1, state: 'open', title: issueTitle('tais-registry'), html_url: 'u' };
+  const writes = [];
+  const fetchImpl = async (url, options = {}) => {
+    if ((options.method || 'GET') === 'GET') return { ok: true, json: async () => [issue] };
+    writes.push(options.method);
+    if (options.method === 'PATCH') Object.assign(issue, JSON.parse(options.body));
+    return { ok: true, json: async () => issue };
+  };
+  const suspended = { status: 'suspended', serviceName: 'tais-registry', reason: 'suspended' };
+  assert.equal((await publishServiceStatus('o', 'r', 't', suspended, { fetchImpl })).action, 'closed');
+  assert.equal((await publishServiceStatus('o', 'r', 't', suspended, { fetchImpl })).action, 'none');
+  assert.deepEqual(writes, ['POST', 'PATCH']);
 });

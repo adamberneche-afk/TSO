@@ -106,3 +106,7 @@ is shallow, the result is `unreachable`, not a guess.
 
 Known drift can be excused until a date in `.github/job-exceptions.json`. The
 tracking issue stays open; only the run stops being red.
+
+A service suspended on purpose has `suspendedSince` in `services.js`. Silence
+from it is then expected and its issue is closed. If it answers, it is checked
+as usual.

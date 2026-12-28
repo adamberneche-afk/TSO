@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const YAML = require('yaml');
+const { SERVICES } = require('../tools/deploy-drift/services.js');
 const { hasLiveDatabase, MANAGED_DATABASES } = require('../tools/db-health/probes.js');
 
 const JOBS = ['db-backup.yml', 'db-health.yml', 'weekly-insights.yml'];
@@ -26,4 +27,13 @@ test('database jobs are scheduled exactly when there is a database', () => {
       `${file}: restore its schedule (the comment in the file has it) when a database is back, and pause it only when there is none`
     );
   }
+});
+
+test('no service is still marked suspended once there is a database', () => {
+  if (!hasLiveDatabase(MANAGED_DATABASES)) return;
+  assert.deepEqual(
+    Object.keys(SERVICES).filter((name) => SERVICES[name].suspendedSince),
+    [],
+    'deploy main, then remove suspendedSince from tools/deploy-drift/services.js so the drift jobs check the service again'
+  );
 });

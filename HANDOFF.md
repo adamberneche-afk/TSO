@@ -8,15 +8,17 @@
 
 ### Where the product actually stands
 
-**The backend is down and has been since its database was deleted.** The free
+**Nothing is live.** The owner is not using Render for now, and both services
+were suspended on 2026-12-28. The backend had been down since its database was
+deleted: the free
 Render database `tais-rag` expired on 2026-10-20. On 2026-12-28 the Render API
 listed no Postgres instance at all. `db-backup` never succeeded, so there is
 no copy of the data.
 
 | Thing | Where | State on 2026-12-28 |
 | --- | --- | --- |
-| Registry API | `TSO` · `srv-d65254fpm1nc73859h20` · https://tso.onrender.com | Running `57e1981` (2026-09-21), with no database behind it. The next deploy, `ef8f9e6` the same day, failed to build and nothing has deployed since |
-| Frontend | `tais-frontend` · `srv-damv673m8hqs739f581g` · https://tais-frontend.onrender.com | Current with `main`. Rebuilds on every commit to `main`, including the hub's log commits |
+| Registry API | `TSO` · `srv-d65254fpm1nc73859h20` · https://tso.onrender.com | **Suspended** on Render by the owner on 2026-12-28. The last version that deployed is `57e1981` (2026-09-21), without the security fixes. The deploy of #2072 built, then failed at migrations for want of a database |
+| Frontend | `tais-frontend` · `srv-damv673m8hqs739f581g` · https://tais-frontend.onrender.com | **Suspended** on Render by the owner on 2026-12-28. It was current with `main` |
 | Database | none | |
 | Render workspace | `tea-d65249fpm1nc738km5gg` | |
 
@@ -27,14 +29,22 @@ job in `repo-checks.yml` now runs that same build on every pull request.
 
 ### What a human still has to do
 
+Nothing, while TSO is off Render. To bring it back there, work through this
+list. Fix this first: `packages/registry/build.sh` ignores `package-lock.json`
+and installs the newest versions its ranges allow, so Render can run packages
+CI never tested.
+
 1. **Decide whether TSO continues.** If yes, it needs a database on a paid
-   plan (a free one deletes itself again). If no, suspend the Render services.
+   plan (a free one deletes itself again). Both services are suspended meanwhile. **Do not
+   just press Resume on the backend:** that can bring back the old code. Connect a database,
+   then deploy `main`. Resume the frontend after it.
 2. **With a new database:** set `RAG_DATABASE_URL` and `SKILLS_DATABASE_URL`
    on the Render service *before* merging to `main` or redeploying, because
    the build runs migrations against them. Then, in the repo, update
    `tools/db-health/probes.js` (id, dates, remove `goneSince`);
    `tests/database-jobs.test.js` then fails until the three paused schedules
-   are restored. Update or delete the owner's reminder Routine
+   are restored and `suspendedSince` is removed from
+   `tools/deploy-drift/services.js`. Update or delete the owner's reminder Routine
    (`trig_01CoUnvrUnoPt6CGp5G6gUr7`), which still has the old date.
 3. **Set `BACKUP_DATABASE_URL` and `BACKUP_PASSPHRASE`**, fire `db-backup.yml`
    once and read the run. The URL must be the **external**
@@ -45,8 +55,9 @@ job in `repo-checks.yml` now runs that same build on every pull request.
 5. **Stop the needless frontend rebuilds** (Render → `tais-frontend` →
    Settings → Build Filters): included path `tais_frontend/**`.
 
-Items 1 and 4 have exceptions in `.github/job-exceptions.json` until
-**2027-01-31**; after that their jobs go red again.
+Item 4 has exceptions in `.github/job-exceptions.json` until
+**2027-01-31**; after that `header-drift` goes
+red again if the frontend is back without them.
 
 ### Portfolio standards
 

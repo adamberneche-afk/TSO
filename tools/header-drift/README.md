@@ -140,3 +140,6 @@ Render Dashboard → **tais-frontend** → Settings → **Headers**
 | --- | --- | --- |
 | `/assets/*` | `Cache-Control` | `public, max-age=31536000, immutable` |
 | `/index.html` | `Cache-Control` | `no-cache` |
+
+A service marked `suspendedSince` in `tools/deploy-drift/services.js` may be
+silent without failing the run. If it answers, it is checked as usual.
