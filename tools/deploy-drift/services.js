@@ -14,6 +14,11 @@ const SERVICES = {
     label: 'Registry (Render)',
     versionUrl: 'https://tso.onrender.com/api/version',
     gitPaths: ['packages/registry'],
+    // Suspended on Render by the owner: it has no database. While this is set,
+    // not answering is expected; answering is checked as usual, so a resume
+    // that brings back the old code still goes red. Remove it when the service
+    // is back (tests/database-jobs.test.js insists once there is a database).
+    suspendedSince: '2026-12-28',
   },
   'tais-frontend': {
     // Cut over 2026-09-19: the tais-frontend Render Static Site was

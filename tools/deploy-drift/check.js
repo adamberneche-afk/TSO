@@ -96,8 +96,12 @@ function liveContains(expectedSha, liveSha, { execFn = execFileSync } = {}) {
 // Pure — no network. Given a live-poll result and a way to look up what
 // git expects, decides what happened. Split out from main() so this is
 // testable with a fake expectedMarkerFn instead of the real git-backed one.
-function evaluateService(serviceName, liveResult, expectedMarkerFn = expectedMarkerForService, containsFn = liveContains) {
+function evaluateService(serviceName, liveResult, expectedMarkerFn = expectedMarkerForService, containsFn = liveContains, services = SERVICES) {
   if (!liveResult.ok) {
+    const { suspendedSince } = services[serviceName];
+    if (suspendedSince) {
+      return { status: 'suspended', serviceName, reason: `the service has been suspended on purpose since ${suspendedSince}` };
+    }
     return { status: 'unreachable', serviceName, reason: liveResult.reason };
   }
 
@@ -181,14 +185,14 @@ async function publishServiceStatus(owner, repo, token, result, { fetchImpl = fe
     return { action: 'created', issueUrl: created.html_url };
   }
 
-  // Clean (match) or invalid (no git history to compare against -- a repo
+  // Clean (match), suspended on purpose, or invalid (no git history to compare against -- a repo
   // config problem, not a live-deploy problem) -- only act if there's an
   // OPEN issue to close.
   if (existing && existing.state === 'open') {
     const commentBody =
       result.status === 'match'
         ? `Resolved: \`${result.expected.sha}\` confirmed live.`
-        : `Resolved: ${result.reason}`;
+        : `Closing: ${result.reason}`;
     await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/issues/${existing.number}/comments`, {
       method: 'POST',
       headers: { ...githubHeaders(token), 'Content-Type': 'application/json' },
@@ -238,7 +242,8 @@ async function main() {
   }
 
   const failures = unexcusedFailures(results);
-  for (const r of results.filter((x) => x.status !== 'match' && !failures.includes(x))) {
+  for (const r of results.filter((x) => x.status === 'suspended')) console.log(`[${r.serviceName}] not checked: ${r.reason}`);
+  for (const r of results.filter((x) => x.status === 'drift' && !failures.includes(x))) {
     const e = findException('deploy-drift', r.serviceName);
     console.log(`[${r.serviceName}] accepted until ${e.until} (${e.owner}): ${e.reason}`);
   }
@@ -249,7 +254,7 @@ async function main() {
 // that can't be reached at all is a different failure. The issue stays open
 // either way.
 function unexcusedFailures(results, find = findException) {
-  return results.filter((r) => r.status !== 'match' && !(r.status === 'drift' && find('deploy-drift', r.serviceName)));
+  return results.filter((r) => !['match', 'suspended'].includes(r.status) && !(r.status === 'drift' && find('deploy-drift', r.serviceName)));
 }
 
 if (require.main === module) {

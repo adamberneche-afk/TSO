@@ -2,13 +2,6 @@
   "_comment": "Known failures a scheduled job may pass over until a date, each with an owner (portfolio standard 3). After `until`, the job goes red again. Read by tools/job-exceptions.js; anything not listed here still fails.",
   "exceptions": [
     {
-      "job": "deploy-drift",
-      "subject": "tais-registry",
-      "owner": "adamberneche-afk",
-      "until": "2027-01-31",
-      "reason": "The build runs migrations against a database that no longer exists, so no new version can deploy until the owner decides on a replacement."
-    },
-    {
       "job": "header-drift",
       "subject": "tais-frontend /assets/* Cache-Control",
       "owner": "adamberneche-afk",
