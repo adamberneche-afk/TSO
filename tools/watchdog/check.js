@@ -19,14 +19,11 @@
 //   1. actionlint against every .github/workflows/*.yml file — catches
 //      both plain YAML errors and GitHub-Actions-expression-context
 //      errors a generic YAML parser would miss.
-//   2. For every workflow file with an `on.schedule` trigger: whether the
-//      workflow itself is still 'active' (GitHub auto-disables one after
-//      60 days of repo inactivity, or a human can disable it manually --
-//      either way it then never fires again, silently), the most recent
-//      scheduled run's conclusion via the Actions REST API, and whether
-//      that run happened suspiciously long ago relative to the workflow's
-//      own cron interval (a schedule can silently stop firing even while
-//      its last real run still shows 'success').
+//   2. For every workflow file with an `on.schedule` trigger: is it switched
+//      on, did its last scheduled run succeed, and is that run as recent as
+//      the file's own schedule says (plus two days, since GitHub starts them
+//      late)? The rules for the last two are in schedule-rules.js, a copy of
+//      Mothership's.
 //
 // No dependencies beyond Node's own built-ins + global fetch (Node 20+) —
 // this repo's root package.json carries none for GitHub API access, so
@@ -45,6 +42,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { hasScheduleTrigger_: hasScheduleTrigger, judgeScheduledWorkflow_: judgeScheduledWorkflow } = require('./schedule-rules.js');
 
 const WORKFLOWS_DIR = path.join(__dirname, '..', '..', '.github', 'workflows');
 const WATCHDOG_ISSUE_LABEL = 'tso-watchdog';
@@ -54,15 +52,6 @@ const GITHUB_API = 'https://api.github.com';
 function listWorkflowFiles(dir = WORKFLOWS_DIR) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml')).sort();
-}
-
-// True if the file's own `on:` block declares a `schedule:` trigger — a
-// plain string check, not a YAML parse, deliberately: this needs to keep
-// working even for a workflow file actionlint has already flagged as
-// invalid, so an already-broken file isn't silently skipped by the
-// run-conclusion check too (it just won't have a run history to report on).
-function hasScheduleTrigger(fileContent) {
-  return /^\s*schedule:\s*$/m.test(fileContent);
 }
 
 // Runs actionlint against every workflow file in one pass. Returns a map of
@@ -88,9 +77,16 @@ function runActionlint(dir = WORKFLOWS_DIR, { actionlintBin = 'actionlint', exec
       return results;
     }
     const output = `${e.stdout || ''}${e.stderr || ''}`;
+    let named = 0;
     for (const line of output.split('\n')) {
       const m = line.match(/^\.github\/workflows\/([^:]+):/);
-      if (m && results[m[1]] !== undefined) results[m[1]].push(line.trim());
+      if (m && results[m[1]] !== undefined) { results[m[1]].push(line.trim()); named++; }
+    }
+    // It failed without naming a file (a crash, a bad config), so nothing
+    // was checked.
+    if (!named) {
+      const reason = `actionlint failed without naming a file: ${output.trim().split('\n')[0]}`;
+      for (const f of Object.keys(results)) results[f].push(reason);
     }
     return results;
   }
@@ -104,119 +100,33 @@ function githubHeaders(token) {
   };
 }
 
-function extractCronExpression(fileContent) {
-  const m = fileContent.match(/cron:\s*['"]([^'"]+)['"]/);
-  return m ? m[1] : null;
-}
-
-const MINUTE_MS = 60 * 1000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-// Best-effort estimate of the expected interval between runs from a
-// 5-field cron expression -- used only to flag "this hasn't run in far
-// longer than its own schedule would ever produce", not a full cron
-// parser. Returns null (skip the staleness check entirely) rather than
-// guessing wrong for any shape it doesn't confidently recognize (this
-// repo's own schedules are all daily or single-weekday-weekly, which this
-// covers exactly).
-function estimateCronIntervalMs(cronExpr) {
-  const parts = cronExpr.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-  const [min, hour, dom, month, dow] = parts;
-
-  if (month !== '*') return null; // yearly/complex -- don't guess
-
-  const stepOf = (field) => {
-    const m = field.match(/^\*\/(\d+)$/);
-    return m ? parseInt(m[1], 10) : null;
+// `fetchImpl` and `now` are injectable, so tests never make a real network
+// call or depend on the clock.
+async function checkScheduledWorkflowRuns(owner, repo, token, { dir = WORKFLOWS_DIR, fetchImpl = fetch, now = new Date() } = {}) {
+  const getJson = async (url) => {
+    const res = await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/${url}`, { headers: githubHeaders(token) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
   };
-  const isPlainValue = (field) => field !== '*' && !field.includes(',') && !field.includes('/');
-
-  const minStep = stepOf(min);
-  if (minStep) return minStep * MINUTE_MS;
-
-  const hourStep = stepOf(hour);
-  if (hourStep && isPlainValue(min)) return hourStep * HOUR_MS;
-
-  if (dom !== '*') {
-    return dow === '*' ? 30 * DAY_MS : null; // both restricted -- ambiguous
-  }
-
-  if (dow !== '*') {
-    const days = dow.split(',');
-    return Math.round((7 * DAY_MS) / days.length);
-  }
-
-  if (isPlainValue(hour)) return DAY_MS;
-
-  return null;
-}
-
-// `fetchImpl`/`now` are injectable (same convention as octokitFactory
-// elsewhere in this account) so tests never make a real network call or
-// depend on wall-clock time.
-async function checkScheduledWorkflowRuns(owner, repo, token, { dir = WORKFLOWS_DIR, fetchImpl = fetch, now = () => new Date() } = {}) {
   const findings = [];
   for (const f of listWorkflowFiles(dir)) {
     const content = fs.readFileSync(path.join(dir, f), 'utf8');
     if (!hasScheduleTrigger(content)) continue;
-
-    // GitHub auto-disables a scheduled workflow after 60 days of repo
-    // inactivity (state becomes 'disabled_inactivity', or a human can
-    // disable one manually) -- it then silently never fires again, with
-    // no failing run to notice; the run-history check below only ever
-    // sees whatever the last run before that was, however long ago.
     try {
-      const stateRes = await fetchImpl(
-        `${GITHUB_API}/repos/${owner}/${repo}/actions/workflows/${f}`,
-        { headers: githubHeaders(token) }
-      );
-      if (stateRes.ok) {
-        const workflow = await stateRes.json();
-        if (workflow.state && workflow.state !== 'active') {
-          findings.push({ file: f, issue: `workflow is not active (state: '${workflow.state}') -- it will never fire on schedule until re-enabled` });
-        }
-      }
-    } catch {
-      // Best-effort only -- the run-history check below still runs
-      // regardless of whether this side check succeeded.
-    }
-
-    try {
-      const res = await fetchImpl(
-        `${GITHUB_API}/repos/${owner}/${repo}/actions/workflows/${f}/runs?event=schedule&per_page=1`,
-        { headers: githubHeaders(token) }
-      );
-      if (!res.ok) {
-        findings.push({ file: f, issue: `could not check run history: HTTP ${res.status}` });
+      // Switched off, by GitHub after 60 quiet days or by a person: it won't
+      // fire again, whatever its last run says.
+      const { state } = await getJson(`actions/workflows/${f}`);
+      if (state !== 'active') {
+        findings.push({ file: f, issue: `workflow is not active (state: '${state}') -- it will never fire on schedule until re-enabled` });
         continue;
       }
-      const data = await res.json();
-      const run = (data.workflow_runs || [])[0];
-      if (!run) {
-        findings.push({ file: f, issue: 'has a schedule trigger but has never had a scheduled run recorded' });
-        continue;
+      const run = (await getJson(`actions/workflows/${f}/runs?event=schedule&per_page=1`)).workflow_runs[0] || null;
+      let verdict = judgeScheduledWorkflow(content, run, now);
+      if (verdict.state === 'stopped') {
+        const [commit] = await getJson(`commits?path=.github/workflows/${f}&per_page=1`);
+        verdict = judgeScheduledWorkflow(content, run, now, { changedAt: commit && commit.commit.committer.date });
       }
-
-      if (run.conclusion && run.conclusion !== 'success') {
-        findings.push({ file: f, issue: `last scheduled run concluded '${run.conclusion}' (${run.html_url})` });
-      }
-
-      const cronExpr = extractCronExpression(content);
-      const intervalMs = cronExpr ? estimateCronIntervalMs(cronExpr) : null;
-      if (intervalMs) {
-        const runStartedAt = new Date(run.run_started_at || run.created_at).getTime();
-        const ageMs = now().getTime() - runStartedAt;
-        const staleThresholdMs = 2 * intervalMs;
-        if (ageMs > staleThresholdMs) {
-          const ageHours = Math.round(ageMs / HOUR_MS);
-          findings.push({
-            file: f,
-            issue: `last scheduled run was ${ageHours}h ago, more than 2x its own schedule interval -- it may have silently stopped firing (${run.html_url})`
-          });
-        }
-      }
+      if (verdict.state === 'failed' || verdict.state === 'stopped') findings.push({ file: f, issue: verdict.text });
     } catch (e) {
       findings.push({ file: f, issue: `could not check run history: ${e.message}` });
     }
@@ -242,7 +152,7 @@ function buildWatchdogReport({ yamlFindings, runFindings, checkedAt }) {
 
   lines.push('## Scheduled-run status');
   if (runFindings.length === 0) {
-    lines.push("✅ Every scheduled workflow's most recent run concluded successfully.");
+    lines.push("✅ Every scheduled workflow is running on time, and its last run succeeded.");
   } else {
     for (const f of runFindings) lines.push(`- ❌ **${f.file}** — ${f.issue}`);
   }
@@ -326,8 +236,6 @@ if (require.main === module) {
 module.exports = {
   listWorkflowFiles,
   hasScheduleTrigger,
-  extractCronExpression,
-  estimateCronIntervalMs,
   runActionlint,
   checkScheduledWorkflowRuns,
   buildWatchdogReport,
