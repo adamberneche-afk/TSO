@@ -44,7 +44,7 @@ This repo follows the [Portfolio Standards](https://github.com/adamberneche-afk/
 | `coverage-gaps`, `doc-currency`, `doc-link-check`, `doc-placeholder-check`, `secrets-doctor`, `codeql` | pull request | The rest of the portfolio's CI floor |
 | `deploy-drift` | hourly | Is the live version the one on `main`? |
 | `header-drift` | daily | Does the live site send the headers `render.yaml` declares? |
-| `watchdog` | weekly | Are the scheduled jobs running and passing? |
+| `watchdog` | weekly | Are the scheduled jobs running on time and passing? `tools/watchdog/schedule-rules.js` is a copy of Mothership's: change it there |
 | `health-report`, `issue-export` | daily, weekly | Issue reports |
 | `db-health`, `db-backup`, `weekly-insights` | **paused** | Need a database. `tests/database-jobs.test.js` fails until they are back on once one is recorded |
 

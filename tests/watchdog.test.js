@@ -12,8 +12,6 @@ const path = require('path');
 const {
   listWorkflowFiles,
   hasScheduleTrigger,
-  extractCronExpression,
-  estimateCronIntervalMs,
   runActionlint,
   checkScheduledWorkflowRuns,
   buildWatchdogReport,
@@ -29,10 +27,6 @@ function makeWorkflowsDir(files) {
     fs.writeFileSync(path.join(dir, name), content);
   }
   return dir;
-}
-
-function fakeFetchJson(status, body) {
-  return async () => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 }
 
 test('listWorkflowFiles finds .yml/.yaml files, sorted, ignores everything else', () => {
@@ -88,103 +82,80 @@ test('runActionlint: a missing/unspawnable binary is a finding on every file, ne
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('checkScheduledWorkflowRuns only queries workflows that actually declare a schedule trigger', async () => {
-  const dir = makeWorkflowsDir({ 'push-only.yml': SIMPLE_WORKFLOW, 'scheduled.yml': SCHEDULED_WORKFLOW });
-  const calls = [];
-  const now = () => new Date('2026-01-01T00:00:00.000Z');
-  const fetchImpl = async (url) => {
+// Answers the calls checkScheduledWorkflowRuns makes about one workflow: its
+// last scheduled run, when its file last changed, and whether it is switched on.
+const NOW_RUNS = new Date('2026-12-29T15:00:00Z');
+function fakeGitHub({ run = null, changedAt = '2026-01-01T00:00:00Z', state = 'active' }, calls = []) {
+  return async (url) => {
     calls.push(url);
-    if (url.endsWith('/scheduled.yml')) return { ok: true, json: async () => ({ state: 'active' }) };
-    return {
-      ok: true,
-      json: async () => ({ workflow_runs: [{ conclusion: 'success', html_url: 'https://x/1', run_started_at: now().toISOString() }] })
-    };
+    const body = url.includes('/runs?') ? { workflow_runs: run ? [{ html_url: 'https://x/run', ...run }] : [] }
+      : url.includes('/commits?') ? [{ commit: { committer: { date: changedAt } } }]
+        : { state };
+    return { ok: true, status: 200, json: async () => body };
   };
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl, now });
-  // Two calls for the one scheduled workflow (state check + run history),
-  // none at all for the push-only one.
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every((u) => u.includes('scheduled.yml')));
-  assert.equal(findings.length, 0);
+}
+async function runFindings(cron, github) {
+  const dir = makeWorkflowsDir({ 'w.yml': SCHEDULED_WORKFLOW.replace(/cron: '[^']*'/, `cron: '${cron}'`), 'push.yml': SIMPLE_WORKFLOW });
+  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl: fakeGitHub(github), now: NOW_RUNS });
+  fs.rmSync(dir, { recursive: true, force: true });
+  return findings;
+}
+const ranAt = (created_at, conclusion = 'success') => ({ run: { created_at, conclusion } });
+
+test('checkScheduledWorkflowRuns only queries workflows that actually declare a schedule trigger', async () => {
+  const dir = makeWorkflowsDir({ 'scheduled.yml': SCHEDULED_WORKFLOW, 'push-only.yml': SIMPLE_WORKFLOW });
+  const calls = [];
+  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl: fakeGitHub(ranAt('2026-12-29T08:00:00Z'), calls), now: NOW_RUNS });
+  assert.ok(calls.length > 0 && calls.every((u) => u.includes('/scheduled.yml')));
+  assert.deepEqual(findings, []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('checkScheduledWorkflowRuns flags a scheduled workflow whose last run concluded failure', async () => {
-  const dir = makeWorkflowsDir({ 'scheduled.yml': SCHEDULED_WORKFLOW });
-  const now = () => new Date('2026-01-01T00:00:00.000Z');
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/scheduled.yml')) return { ok: true, json: async () => ({ state: 'active' }) };
-    return { ok: true, json: async () => ({ workflow_runs: [{ conclusion: 'failure', html_url: 'https://x/2', run_started_at: now().toISOString() }] }) };
-  };
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl, now });
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].file, 'scheduled.yml');
-  assert.ok(findings[0].issue.includes('https://x/2'));
+test('a scheduled workflow whose last run failed is a finding, with its link', async () => {
+  const [found, ...rest] = await runFindings('0 7 * * *', ranAt('2026-12-29T08:00:00Z', 'failure'));
+  assert.equal(rest.length, 0);
+  assert.equal(found.file, 'w.yml');
+  assert.match(found.issue, /concluded 'failure' \(https:\/\/x\/run\)/);
+});
+
+test('a workflow that stopped firing is a finding, though its last run succeeded', async () => {
+  for (const [cron, lastOnTime, stopped] of [
+    ['0 * * * *', '2026-12-28T15:00:00Z', '2026-12-26T14:00:00Z'], // hourly
+    ['15 9 * * *', '2026-12-27T09:15:00Z', '2026-12-26T09:15:00Z'], // daily
+    ['0 6 * * 2', '2026-12-21T15:00:00Z', '2026-12-15T06:00:00Z'], // weekly
+    ['0 4 1 * *', '2026-12-01T04:00:00Z', '2026-11-01T04:00:00Z'], // monthly
+  ]) {
+    assert.deepEqual(await runFindings(cron, ranAt(lastOnTime)), [], `${cron}: only late`);
+    const [found] = await runFindings(cron, ranAt(stopped));
+    assert.match(found ? found.issue : 'nothing found', new RegExp(`has stopped running: .*${stopped.slice(0, 10)}`), cron);
+  }
+});
+
+test('a schedule that never ran is a finding, unless it is too new to have come round', async () => {
+  const [found] = await runFindings('0 7 * * *', {});
+  assert.match(found.issue, /never had a scheduled run/);
+  assert.deepEqual(await runFindings('0 7 * * *', { changedAt: '2026-12-29T13:00:00Z' }), []);
+});
+
+test('a schedule that cannot be read is a finding, never a pass', async () => {
+  const [found] = await runFindings('whenever', ranAt('2026-12-29T08:00:00Z'));
+  assert.match(found.issue, /could not check/);
+});
+
+test('a workflow that is switched off is a finding, even if its last run succeeded today', async () => {
+  for (const state of ['disabled_inactivity', 'disabled_manually']) {
+    const findings = await runFindings('0 7 * * *', { ...ranAt('2026-12-29T08:00:00Z'), state });
+    assert.equal(findings.length, 1);
+    assert.ok(findings[0].issue.includes(`state: '${state}'`));
+  }
+});
+
+test('runActionlint: a crash that names no file is a finding on every file, not clean', () => {
+  const dir = makeWorkflowsDir({ 'a.yml': SIMPLE_WORKFLOW, 'b.yml': SIMPLE_WORKFLOW });
+  const execFn = () => { throw Object.assign(new Error('exit 2'), { status: 2, stderr: 'panic: runtime error' }); };
+  const results = runActionlint(dir, { execFn });
+  for (const f of ['a.yml', 'b.yml']) assert.match(results[f][0], /without naming a file: panic/);
   fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('checkScheduledWorkflowRuns flags a schedule trigger with zero recorded runs, not treating "no data" as success', async () => {
-  const dir = makeWorkflowsDir({ 'scheduled.yml': SCHEDULED_WORKFLOW });
-  const fetchImpl = fakeFetchJson(200, { workflow_runs: [] });
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl });
-  assert.equal(findings.length, 1);
-  assert.ok(findings[0].issue.includes('never had a scheduled run'));
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('checkScheduledWorkflowRuns does not flag a recent, successful run', async () => {
-  const dir = makeWorkflowsDir({ 'weekly.yml': SCHEDULED_WORKFLOW }); // daily cron
-  const now = () => new Date('2026-01-02T00:00:00.000Z');
-  const runStartedAt = '2026-01-01T07:00:00.000Z'; // ~17h ago, well under the 2-day (48h) threshold
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/weekly.yml')) return { ok: true, json: async () => ({ state: 'active' }) };
-    return { ok: true, json: async () => ({ workflow_runs: [{ conclusion: 'success', html_url: 'https://x/3', run_started_at: runStartedAt }] }) };
-  };
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl, now });
-  assert.equal(findings.length, 0);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('checkScheduledWorkflowRuns flags a run far older than 2x its own schedule interval, even though it succeeded', async () => {
-  const dir = makeWorkflowsDir({ 'daily.yml': SCHEDULED_WORKFLOW }); // '0 7 * * *' -- daily, so stale past 48h
-  const now = () => new Date('2026-01-10T00:00:00.000Z');
-  const runStartedAt = '2026-01-01T07:00:00.000Z'; // ~9 days ago
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/daily.yml')) return { ok: true, json: async () => ({ state: 'active' }) };
-    return { ok: true, json: async () => ({ workflow_runs: [{ conclusion: 'success', html_url: 'https://x/4', run_started_at: runStartedAt }] }) };
-  };
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl, now });
-  assert.equal(findings.length, 1);
-  assert.ok(findings[0].issue.includes('silently stopped firing'));
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('checkScheduledWorkflowRuns flags a workflow GitHub has auto-disabled, even if its last run succeeded', async () => {
-  const dir = makeWorkflowsDir({ 'scheduled.yml': SCHEDULED_WORKFLOW });
-  const now = () => new Date('2026-01-01T00:00:00.000Z');
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/scheduled.yml')) return { ok: true, json: async () => ({ state: 'disabled_inactivity' }) };
-    return { ok: true, json: async () => ({ workflow_runs: [{ conclusion: 'success', html_url: 'https://x/5', run_started_at: now().toISOString() }] }) };
-  };
-  const findings = await checkScheduledWorkflowRuns('o', 'r', 'tok', { dir, fetchImpl, now });
-  assert.equal(findings.length, 1);
-  assert.ok(findings[0].issue.includes("state: 'disabled_inactivity'"));
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('estimateCronIntervalMs: daily, weekly, and unrecognized shapes', () => {
-  assert.equal(estimateCronIntervalMs('0 7 * * *'), 24 * 60 * 60 * 1000);
-  assert.equal(estimateCronIntervalMs('0 9 * * 1'), 7 * 24 * 60 * 60 * 1000);
-  assert.equal(estimateCronIntervalMs('*/15 * * * *'), 15 * 60 * 1000);
-  assert.equal(estimateCronIntervalMs('0 */4 * * *'), 4 * 60 * 60 * 1000);
-  assert.equal(estimateCronIntervalMs('0 0 1 * *'), 30 * 24 * 60 * 60 * 1000); // monthly (dom fixed, dow '*')
-  assert.equal(estimateCronIntervalMs('0 0 1 1 *'), null); // month restricted -- don't guess
-  assert.equal(estimateCronIntervalMs('0 0 15 * 1'), null); // both dom and dow restricted -- ambiguous
-});
-
-test('extractCronExpression pulls the quoted cron string out of a workflow file', () => {
-  assert.equal(extractCronExpression(SCHEDULED_WORKFLOW), '0 7 * * *');
-  assert.equal(extractCronExpression(SIMPLE_WORKFLOW), null);
 });
 
 test('checkScheduledWorkflowRuns reports a non-2xx API response as a finding rather than throwing', async () => {
@@ -199,7 +170,7 @@ test('checkScheduledWorkflowRuns reports a non-2xx API response as a finding rat
 test('buildWatchdogReport reports both sections clean when there is nothing to flag', () => {
   const body = buildWatchdogReport({ yamlFindings: { 'a.yml': [] }, runFindings: [], checkedAt: '2026-01-01T00:00:00.000Z' });
   assert.ok(body.includes('Every `.github/workflows/*.yml` file is valid'));
-  assert.ok(body.includes("Every scheduled workflow's most recent run concluded successfully"));
+  assert.ok(body.includes("Every scheduled workflow is running on time"));
 });
 
 test('buildWatchdogReport lists a specific bad file and a specific bad run when both are present', () => {
