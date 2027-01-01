@@ -2006,5 +2006,13 @@
     "outcome": "no_findings",
     "issueUrl": null,
     "summary": null
+  },
+  {
+    "timestamp": "2027-01-01T12:28:40.652Z",
+    "mode": "debug",
+    "commitSha": "276f4a08cd6c1790e60fdaf2676cc325ed091aec",
+    "outcome": "no_findings",
+    "issueUrl": null,
+    "summary": null
   }
 ]
